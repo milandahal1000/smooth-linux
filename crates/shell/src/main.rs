@@ -158,11 +158,9 @@ mod jobs {
 }
 
 #[cfg(target_os = "linux")]
+mod linux;
+
+#[cfg(target_os = "linux")]
 fn main() -> std::io::Result<()> {
-    let args: Vec<_> = std::env::args().skip(1).collect();
-    if args.first().is_some_and(|a| a == "--render") {
-        return render::run(&args[1..]);
-    }
-    println!("Smooth {}", env!("CARGO_PKG_VERSION"));
-    Ok(())
+    linux::run(&std::env::args().skip(1).collect::<Vec<_>>())
 }

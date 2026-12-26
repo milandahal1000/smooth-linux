@@ -429,6 +429,10 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
 /// Render the panel in one pass. The list has its own coordinate origin, so
 /// translate and clip its hit targets along with the visible rows.
 pub fn view_scroll(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect, scroll: f32) -> Out {
+    layers_of_view(p,st,ctx,w,r,scroll,false)
+}
+
+pub fn layers_of_view(p:&mut Painter,st:&State,ctx:Ctx,w:&What,r:Rect,scroll:f32,separate_icons:bool)->Out{
     let mut out = Out::default();
     p.inner(r, |p| {
         let mut ui = Ui::new(p, st, ctx);
@@ -438,6 +442,7 @@ pub fn view_scroll(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect, scr
             p.stroke(r, q, 2.0, st.pal.accent);
         }
         for s in &out.sprites {
+            if separate_icons && s.magnify {continue}
             draw_sprite(p, &st.pal, &s.draw, s.r);
         }
         if let Some((r, c)) = out.wave {

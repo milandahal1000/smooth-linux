@@ -1,0 +1,7 @@
+{
+    "uuid": "smooth@smooth-linux.local",
+    "name": "Smooth",
+    "description": "Desktop integration for Smooth. Run smooth --try for a side-by-side preview.",
+    "shell-version": ["51"],
+    "version": 1
+}

@@ -8,7 +8,7 @@ From the repository root use `linux/cargo test --workspace --locked` or `linux/c
 
 - [x] Portable logic, geometry, spring engine and tests
 - [x] Native painting and offline view rendering
-- [ ] GNOME 51 shell adapter, monitor layout and floating islands
+- [x] GNOME 51 shell adapter, monitor layout and floating islands
 - [ ] Apps, search, pinned tasks, live windows and switcher
 - [ ] System status, quick settings, audio, networking and tray
 - [ ] Home, media, calendar, timers, widgets and notifications
