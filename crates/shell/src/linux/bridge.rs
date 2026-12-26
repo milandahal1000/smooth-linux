@@ -65,6 +65,7 @@ impl Drop for Server {
     }
 }
 pub enum Event {
+    Media(Box<super::media::Snapshot>),
     Tray(super::tray::Update),
     System(Box<super::system::Snapshot>),
     Files(String, Vec<smooth_platform::files::Hit>),

@@ -152,7 +152,7 @@ impl Shell {
             reduced: !self.st.look.animations,
         };
         Ok(json!({"type":"scene","layers":layers,"keyboard":self.panel.is_some()&&!self.testing,
-    "replace":false,"shortcuts":[],"reserve":0,"edge":if edge==Edge::Bottom{"bottom"}else{"top"},
+    "notifications":!self.testing&&(cfg.home.notifications||cfg.alerts.in_pill||cfg.alerts.codes),"replace":false,"shortcuts":[],"reserve":0,"edge":if edge==Edge::Bottom{"bottom"}else{"top"},
     "hide":match cfg.bar.hide{Hide::Never=>"never",Hide::Covered=>"covered",Hide::Always=>"always"},
     "duration":motion.content_in().as_millis(),"animations":self.st.look.animations,"magnify":cfg.bar.magnify}))
     }

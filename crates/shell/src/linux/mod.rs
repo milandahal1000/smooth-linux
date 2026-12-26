@@ -2,6 +2,9 @@
 //! messages, never touch Cairo objects or hold a lock during a repaint.
 mod apps;
 mod bridge;
+mod feeds;
+mod home;
+mod media;
 mod scene;
 mod system;
 pub(crate) mod tray;
@@ -30,6 +33,7 @@ pub fn run(args: &[String]) -> io::Result<()> {
     match arg {
         "--version" => println!("Smooth {}", env!("CARGO_PKG_VERSION")),
         "-h" | "--help" => println!("smooth [--try | --quit | --restore | --render VIEW OUT.png | --version]"),
+        "--claude-statusline" => return feeds::claude_statusline(),
         "--render" => return crate::render::run(&args[1..]),
         "--quit" | "--restore" => match bridge::control(&bridge::dir()?, &arg[2..]) {
             Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => {}
@@ -53,6 +57,7 @@ pub fn run(args: &[String]) -> io::Result<()> {
 }
 struct Shell {
     st: State,
+    feeds: feeds::Feeds,
     gfx: Rc<Gfx>,
     dir: PathBuf,
     trial: bool,
@@ -89,12 +94,17 @@ impl Shell {
                 let _ = std::fs::remove_file(e.path());
             }
         }
+        use std::os::unix::fs::DirBuilderExt;
+        for path in [util::data_dir(), util::config_dir()] {
+            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(path)?;
+        }
         let mut st = State::new(Config::load(&config_file()), util::system_look());
         st.user = std::env::var("USER").unwrap_or_default();
         st.accent = rgb(st.look.accent.unwrap_or(0x7aa2f7));
         let gfx = Gfx::new()?;
         let mut app = Self {
             st,
+            feeds: Default::default(),
             gfx,
             dir,
             trial,
@@ -116,6 +126,7 @@ impl Shell {
             quit: false,
         };
         app.appearance();
+        app.load_home();
         app.st.apps = os::apps::list();
         app.st.taskbar_pins = os::apps::taskbar_pins();
         app.arrange();
@@ -163,6 +174,15 @@ impl Shell {
             }
         });
         let mut sample_at = next;
+        let (players, listen) = mpsc::sync_channel(1);
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            while listen.recv().is_ok() {
+                if tx.send(Event::Media(Box::new(media::poll()))).is_err() {
+                    break;
+                }
+            }
+        });
         while !self.quit {
             let wake = self.hover.as_ref().map_or(next, |(t, _)| next.min(*t));
             let first = rx.recv_timeout(wake.saturating_duration_since(Instant::now())).ok();
@@ -184,6 +204,7 @@ impl Shell {
                         crate::search::sort(&mut self.st.results);
                         changed = true;
                     }
+                    Event::Media(m) => changed |= m.apply(&mut self.st),
                     Event::Tray(u) => changed |= u.apply(&mut self.st),
                     Event::System(snapshot) => {
                         let volume = self.st.volume_until;
@@ -219,8 +240,15 @@ impl Shell {
                 let now = util::local_now();
                 changed |= self.st.now / 60 != now / 60;
                 self.st.now = now;
+                changed |= self.tick_home();
+                if self.peer.is_some() && !self.testing {
+                    changed |= self.feeds.tick(&mut self.st);
+                }
                 if self.peer.is_some() && !self.testing && Instant::now() >= sample_at {
                     let _ = sample.try_send(());
+                    if self.st.cfg.home.media || self.st.track.is_some() {
+                        let _ = players.try_send(());
+                    }
                     sample_at = next + Duration::from_secs(2);
                 }
                 if self.st.volume_until.is_some_and(|t| t <= Instant::now()) {
@@ -262,6 +290,8 @@ impl Shell {
                 self.windows(&v["windows"]);
                 self.st.look.animations = v["animations"].as_bool().unwrap_or(true);
             }
+            "notification" if !self.testing => self.notification(v),
+            "dismissed" => self.dismiss_note(v["id"].as_u64().unwrap_or_default() as u32),
             "windows" => self.windows(&v["windows"]),
             "shortcut" => self.shortcut(string(&v["key"]), v["shift"] == true),
             "dismiss" => self.open(None),
@@ -289,6 +319,12 @@ impl Shell {
         self.st.results.clear();
         self.hover = None;
         self.panel = w;
+        if matches!(self.panel, Some(What::Settings(_))) {
+            let s = &mut self.st;
+            for (field, value) in [(Field::Github, &s.cfg.feeds.github), (Field::Name, &s.cfg.general.name), (Field::Font, &s.cfg.look.font)] {
+                s.drafts.insert(field, smooth_core::edit::TextBox::new(value));
+            }
+        }
         self.focus = None;
         self.scroll = 0.;
     }
@@ -418,6 +454,11 @@ impl Shell {
     fn slide(&mut self, slide: Slide, v: f32) {
         use smooth_core::config::Bar;
         match slide {
+            Slide::Seek => {
+                if let Some(track) = &self.st.track {
+                    self.act(Act::Media(os::media::Cmd::Seek(v as f64 * track.duration)));
+                }
+            }
             Slide::Tint => {
                 self.st.cfg.look.tint = 0.3 + v * 0.65;
                 self.save();
@@ -461,7 +502,12 @@ impl Shell {
                     self.open(None);
                 }
             }
-            _ => self.app_act(a),
+            a @ (Act::Submit(Field::Github | Field::Limits | Field::Town | Field::Calendar) | Act::Town(_) | Act::Agent(_) | Act::ClaudeSetup) if !self.testing => {
+                if self.feeds.action(&mut self.st, a) {
+                    self.save();
+                }
+            }
+            _ => self.home_action(a),
         }
     }
 }

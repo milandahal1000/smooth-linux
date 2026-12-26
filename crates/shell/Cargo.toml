@@ -29,3 +29,4 @@ winresource = "0.1"
 gio = "0.21"
 glib = "0.21"
 serde.workspace = true
+rusqlite = { version = "0.37", features = ["bundled"] }
