@@ -1,219 +1,403 @@
 //! Linux event loop. Only the Rust thread owns State. Other threads send
 //! messages, never touch Cairo objects or hold a lock during a repaint.
+mod apps;
 mod bridge;
 mod scene;
 use crate::state::*;
 use bridge::Event;
-use serde_json::{json,Value};
-use smooth_compose::{Bitmap,Gfx};
-use smooth_core::{config::{Config,Lang,Theme,Island},color::{rgb,Color,Palette},rect,Rect};
-use smooth_platform::{self as os,util};
-use std::{collections::HashSet,io,os::unix::net::UnixStream,path::PathBuf,rc::Rc,sync::mpsc,time::{Duration,Instant}};
+use serde_json::{json, Value};
+use smooth_compose::{Bitmap, Gfx};
+use smooth_core::{
+    color::{rgb, Color, Palette},
+    config::{Config, Lang, Theme},
+    rect, Rect,
+};
+use smooth_platform::{self as os, util};
+use std::{
+    collections::HashSet,
+    io,
+    os::unix::net::UnixStream,
+    path::PathBuf,
+    rc::Rc,
+    sync::mpsc,
+    time::{Duration, Instant},
+};
 
-pub fn run(args:&[String])->io::Result<()>{
- let arg=args.first().map(String::as_str).unwrap_or("");
- match arg {
- "--version"=>println!("Smooth {}",env!("CARGO_PKG_VERSION")),
- "-h"|"--help"=>println!("smooth [--try | --quit | --restore | --render VIEW OUT.png | --version]"),
- "--render"=>return crate::render::run(&args[1..]),
- "--quit"|"--restore"=>match bridge::control(&bridge::dir()?,&arg[2..]){
-   Err(e) if matches!(e.kind(),io::ErrorKind::NotFound|io::ErrorKind::ConnectionRefused)=>{},
-   res=>res?,
- },
- ""|"--try"=>{
-   let dir=bridge::dir()?;
-   let server=match bridge::Server::bind(&dir){
-     Err(e) if e.kind()==io::ErrorKind::AddrInUse=>return bridge::control(&dir,"settings"),
-     res=>res?,
-   };
-   let (tx,rx)=mpsc::channel();
-   server.listen(tx.clone())?;
-   let mut app=Shell::new(dir,arg=="--try",tx)?;
-   eprintln!("Waiting for the Smooth GNOME Shell extension…");
-   app.run(rx)?;
- }
- _=>return Err(io::Error::other(format!("Unknown option {arg}. See smooth --help."))),
- }
- Ok(())
+pub fn run(args: &[String]) -> io::Result<()> {
+    let arg = args.first().map(String::as_str).unwrap_or("");
+    match arg {
+        "--version" => println!("Smooth {}", env!("CARGO_PKG_VERSION")),
+        "-h" | "--help" => println!("smooth [--try | --quit | --restore | --render VIEW OUT.png | --version]"),
+        "--render" => return crate::render::run(&args[1..]),
+        "--quit" | "--restore" => match bridge::control(&bridge::dir()?, &arg[2..]) {
+            Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => {}
+            res => res?,
+        },
+        "" | "--try" => {
+            let dir = bridge::dir()?;
+            let server = match bridge::Server::bind(&dir) {
+                Err(e) if e.kind() == io::ErrorKind::AddrInUse => return bridge::control(&dir, "settings"),
+                res => res?,
+            };
+            let (tx, rx) = mpsc::channel();
+            server.listen(tx.clone())?;
+            let mut app = Shell::new(dir, arg == "--try", tx)?;
+            eprintln!("Waiting for the Smooth GNOME Shell extension…");
+            app.run(rx)?;
+        }
+        _ => return Err(io::Error::other(format!("Unknown option {arg}. See smooth --help."))),
+    }
+    Ok(())
 }
 struct Shell {
- st:State,
- gfx:Rc<Gfx>,
- dir:PathBuf,
- trial:bool,
- testing:bool,
- tx:mpsc::Sender<Event>,
- peer:Option<(usize,UnixStream)>,
- monitors:Vec<scene::Monitor>,
- targets:Vec<scene::Target>,
- frames:HashSet<PathBuf>,
- retired:HashSet<PathBuf>,
- panel:Option<What>,
- scroll:f32,
- max_scroll:f32,
- at:(f32,f32),
- pointer:(f32,f32),
- focus:Option<usize>,
- down:Option<(usize,f32,f32)>,
- quit:bool,
+    st: State,
+    gfx: Rc<Gfx>,
+    dir: PathBuf,
+    trial: bool,
+    testing: bool,
+    tx: mpsc::Sender<Event>,
+    peer: Option<(usize, UnixStream)>,
+    monitors: Vec<scene::Monitor>,
+    targets: Vec<scene::Target>,
+    frames: HashSet<PathBuf>,
+    retired: HashSet<PathBuf>,
+    panel: Option<What>,
+    scroll: f32,
+    max_scroll: f32,
+    at: (f32, f32),
+    pointer: (f32, f32),
+    focus: Option<usize>,
+    down: Option<(usize, f32, f32)>,
+    hover: Option<(Instant, Option<String>)>,
+    quit: bool,
 }
-fn config_file()->PathBuf{util::config_dir().join("config.toml")}
-fn number(v:&Value)->f32{v.as_f64().unwrap_or_default() as f32}
-fn string(v:&Value)->&str{v.as_str().unwrap_or_default()}
-impl Shell{
- fn new(dir:PathBuf,trial:bool,tx:mpsc::Sender<Event>)->io::Result<Self>{
-    for e in std::fs::read_dir(&dir)?.flatten(){
-        if e.file_name().to_string_lossy().starts_with("layer-") && e.path().extension().is_some_and(|s|s=="png"){let _=std::fs::remove_file(e.path());}
-    }
-    let mut st=State::new(Config::load(&config_file()),util::system_look());
-    st.user=std::env::var("USER").unwrap_or_default();
-    st.accent=rgb(st.look.accent.unwrap_or(0x7aa2f7));
-    let gfx=Gfx::new()?;
-    let mut app=Self{st,gfx,dir,trial,testing:std::env::var_os("SMOOTH_TEST").is_some(),tx,peer:None,monitors:vec![],targets:vec![],frames:HashSet::new(),retired:HashSet::new(),panel:None,scroll:0.,max_scroll:0.,at:(0.,0.),pointer:(-1.,-1.),focus:None,down:None,quit:false};
-    app.appearance();
-    Ok(app)
- }
- fn appearance(&mut self){
-    let st=&mut self.st;
-    let c=&st.cfg;
-    smooth_core::i18n::set_polish(match c.general.language{Lang::Auto=>st.look.polish,Lang::En=>false,Lang::Pl=>true});
-    let dark=match c.look.theme{Theme::Auto=>st.look.dark,Theme::Dark=>true,Theme::Light=>false};
-    st.pal=Palette::new(dark,Color::parse(&c.look.accent).unwrap_or(st.accent),if st.look.transparency&&c.look.glass!=smooth_core::config::Glass::Solid{c.look.tint}else{1.});
-    self.gfx.shared.set_family(&c.look.font);
- }
- fn send(&mut self,v:Value){
-    if let Some((_,s))=&mut self.peer{
-        if let Err(e)=bridge::send(s,&v){eprintln!("Smooth: {e}");self.peer=None;}
-    }
- }
- fn run(&mut self,rx:mpsc::Receiver<Event>)->io::Result<()>{
-    let mut next=Instant::now();
-    let mut ping=next;
-    let mut changed=false;
-    while !self.quit{
-        let first=rx.recv_timeout(next.saturating_duration_since(Instant::now())).ok();
-        for event in first.into_iter().chain(rx.try_iter().take(64)){
-          match event{
-            Event::Connected(id,s)=>{self.peer=Some((id,s));self.open(None);ping=Instant::now();}
-            Event::Closed(id) if self.current(id)=>{self.peer=None;self.open(None);}
-            Event::Message(id,v) if self.current(id)=>changed|=self.event(&v),
-            Event::Control(c)=>{
-                if c=="quit"||c=="restore"{self.quit=true;break}
-                if c=="settings"{self.open(Some(What::Settings(Page::General)));changed=true;}
-            }
-            _=>{}
-          }
-        }
-        if self.peer.is_some()&&Instant::now()>=ping{self.send(json!({"type":"ping"}));ping=Instant::now()+Duration::from_secs(5);}
-        if Instant::now()>=next{
-            let now=util::local_now();
-            changed|=self.st.now/60!=now/60;
-            self.st.now=now;
-            next=Instant::now()+Duration::from_secs(1);
-        }
-        if changed && self.peer.is_some() && !self.quit {
-            let mut scene=self.scene()?;
-            let wanted:Vec<_>=self.st.wanted.borrow_mut().drain().collect();
-            if !wanted.is_empty(){
-               for k in wanted{
-                  let b=crate::icons::load(&k).map(|p|Bitmap::new(p.w,p.h,p.bgra));
-                  self.st.icons.borrow_mut().insert(k,b);
-               }
-               scene=self.scene()?;
-            }
-            self.send(scene);
-            changed=false;
-        }
-    }
-    self.send(json!({"type":"restore"}));
-    Ok(())
- }
- fn current(&self,id:usize)->bool{self.peer.as_ref().is_some_and(|(n,_)|*n==id)}
- fn event(&mut self,v:&Value)->bool{
-    match string(&v["type"]){
-     "hello"=>{
-       let Ok(monitors)=serde_json::from_value::<Vec<scene::Monitor>>(v["monitors"].clone()) else{return false};
-       if monitors.is_empty() || monitors.len()>32 || monitors.iter().any(|m|m.w<100.||m.h<100.||m.w>32768.||m.h>32768.){return false}
-       self.st.main=monitors.iter().position(|m|m.primary).unwrap_or(0) as isize;
-       self.st.monitor=self.st.main;
-       self.monitors=monitors;
-       self.st.look.animations=v["animations"].as_bool().unwrap_or(true);
-     }
-     "dismiss"=>self.open(None),
-     "pointer"=>return self.pointer_event(v),
-     "key" if v["pressed"]!=false=>self.key(v),
-     _=>return false
-    }
-    true
- }
- fn open(&mut self,w:Option<What>){
-    self.st.selected=0;
-    self.st.field=None;
-    self.panel=w;
-    self.focus=None;
-    self.scroll=0.;
- }
- fn hit(&self,x:f32,y:f32)->Option<usize>{self.targets.iter().rposition(|t|t.spot.r.contains(x,y))}
- fn pointer_event(&mut self,v:&Value)->bool{
-    let (x,y)=(number(&v["x"]),number(&v["y"]));
-    let hit=self.hit(x,y);
-    let old=self.hit(self.pointer.0,self.pointer.1);
-    self.pointer=(x,y);
-    match string(&v["kind"]){
-      "leave"=>{self.pointer=(-1.,-1.);return old.is_some()}
-      "move"=>return hit!=old,
-      "scroll"=>self.scroll=(self.scroll+number(&v["delta"])*42.).clamp(0.,self.max_scroll),
-      "down"=>{self.down=hit.map(|i|(i,x,y));self.focus=None;}
-      "up"=>{
-        let Some((i,x0,y0))=self.down.take() else{return false};
-        let Some(t)=self.targets.get(i) else{return false};
-        self.st.monitor=t.monitor;
-        self.at=(x,y);
-        if (x-x0).hypot(y-y0)>8. {
-            if let (Some(a),Some(b))=(t.island,hit.and_then(|j|self.targets[j].island)){
-               let order=&mut self.st.cfg.bar.order;
-               if let (Some(a),Some(b))=(order.iter().position(|k|*k==a),order.iter().position(|k|*k==b)){
-                 let item=order.remove(a);order.insert(b,item);self.save();
-               }
-            }
-        }else if hit==Some(i){
-            let a=if v["button"]==3{
-                if matches!(t.spot.alt,Act::None)&&t.island.is_some(){Act::Open(What::Menu(Menu::Bar))}else{t.spot.alt.clone()}
-            }else{t.spot.act.clone()};
-            self.act(a);
-        }
-      }
-      _=>return false
-    }
-    true
- }
- fn key(&mut self,v:&Value){
-    match string(&v["key"]){
-      "Escape"=>self.open(None),
-      "Tab"=>{
-        let iter=self.targets.iter().enumerate().filter(|(_,t)|t.island.is_none()).map(|(i,_)|i);
-        self.focus=if v["shift"]==true{iter.clone().rev().find(|i|Some(*i)<self.focus).or_else(||iter.last())}else{iter.clone().find(|i|Some(*i)>self.focus).or_else(||iter.into_iter().next())};
-      }
-      "Return"|"space"=>if let Some(t)=self.focus.and_then(|i|self.targets.get(i)){self.act(t.spot.act.clone())},
-      _=>{}
-    }
- }
- fn save(&mut self){
-    self.st.cfg.repair();
-    self.appearance();
-    if let Err(e)=self.st.cfg.save(&config_file()){eprintln!("Could not save settings: {e}");}
- }
- fn act(&mut self,a:Act){
-    match a{
-      Act::Toggle(w) if self.panel.as_ref()==Some(&w)=>self.open(None),
-      Act::Open(w)|Act::Toggle(w)=>self.open(Some(w)),
-      Act::Close=>self.open(None),
-      Act::Set(f)=>{f(&mut self.st.cfg);self.save();}
-      Act::Quit=>self.quit=true,
-      _=>{}
-    }
- }
+fn config_file() -> PathBuf {
+    util::config_dir().join("config.toml")
 }
-impl Drop for Shell{
- fn drop(&mut self){for path in self.frames.union(&self.retired){let _=std::fs::remove_file(path);}}
+fn number(v: &Value) -> f32 {
+    v.as_f64().unwrap_or_default() as f32
+}
+fn string(v: &Value) -> &str {
+    v.as_str().unwrap_or_default()
+}
+impl Shell {
+    fn new(dir: PathBuf, trial: bool, tx: mpsc::Sender<Event>) -> io::Result<Self> {
+        for e in std::fs::read_dir(&dir)?.flatten() {
+            if e.file_name().to_string_lossy().starts_with("layer-") && e.path().extension().is_some_and(|s| s == "png") {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+        let mut st = State::new(Config::load(&config_file()), util::system_look());
+        st.user = std::env::var("USER").unwrap_or_default();
+        st.accent = rgb(st.look.accent.unwrap_or(0x7aa2f7));
+        let gfx = Gfx::new()?;
+        let mut app = Self {
+            st,
+            gfx,
+            dir,
+            trial,
+            testing: std::env::var_os("SMOOTH_TEST").is_some(),
+            tx,
+            peer: None,
+            monitors: vec![],
+            targets: vec![],
+            frames: HashSet::new(),
+            retired: HashSet::new(),
+            panel: None,
+            scroll: 0.,
+            max_scroll: 0.,
+            at: (0., 0.),
+            pointer: (-1., -1.),
+            focus: None,
+            down: None,
+            hover: None,
+            quit: false,
+        };
+        app.appearance();
+        app.st.apps = os::apps::list();
+        app.st.taskbar_pins = os::apps::taskbar_pins();
+        app.arrange();
+        Ok(app)
+    }
+    fn appearance(&mut self) {
+        let st = &mut self.st;
+        let c = &st.cfg;
+        smooth_core::i18n::set_polish(match c.general.language {
+            Lang::Auto => st.look.polish,
+            Lang::En => false,
+            Lang::Pl => true,
+        });
+        let dark = match c.look.theme {
+            Theme::Auto => st.look.dark,
+            Theme::Dark => true,
+            Theme::Light => false,
+        };
+        st.pal = Palette::new(dark, Color::parse(&c.look.accent).unwrap_or(st.accent), if st.look.transparency && c.look.glass != smooth_core::config::Glass::Solid { c.look.tint } else { 1. });
+        self.gfx.shared.set_family(&c.look.font);
+    }
+    fn send(&mut self, v: Value) {
+        if let Some((_, s)) = &mut self.peer {
+            if let Err(e) = bridge::send(s, &v) {
+                eprintln!("Smooth: {e}");
+                self.peer = None;
+            }
+        }
+    }
+    fn run(&mut self, rx: mpsc::Receiver<Event>) -> io::Result<()> {
+        let mut next = Instant::now();
+        let mut ping = next;
+        let mut changed = false;
+        while !self.quit {
+            let wake = self.hover.as_ref().map_or(next, |(t, _)| next.min(*t));
+            let first = rx.recv_timeout(wake.saturating_duration_since(Instant::now())).ok();
+            for event in first.into_iter().chain(rx.try_iter().take(64)) {
+                match event {
+                    Event::Connected(id, s) => {
+                        self.peer = Some((id, s));
+                        self.open(None);
+                        ping = Instant::now();
+                    }
+                    Event::Closed(id) if self.current(id) => {
+                        self.peer = None;
+                        self.open(None);
+                    }
+                    Event::Message(id, v) if self.current(id) => changed |= self.event(&v),
+                    Event::Files(q, hits) if self.st.draft(Field::Search) == q => {
+                        self.st.results = crate::search::results(&self.st, &q);
+                        self.st.results.extend(hits.iter().map(crate::search::file_hit));
+                        crate::search::sort(&mut self.st.results);
+                        changed = true;
+                    }
+                    Event::Control(c) => {
+                        if c == "quit" || c == "restore" {
+                            self.quit = true;
+                            break;
+                        }
+                        if c == "settings" {
+                            self.open(Some(What::Settings(Page::General)));
+                            changed = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if self.hover.as_ref().is_some_and(|(t, _)| *t <= Instant::now()) {
+                if let Some((_, id)) = self.hover.take() {
+                    self.open(id.map(What::Windows));
+                    changed = true;
+                }
+            }
+            if self.peer.is_some() && Instant::now() >= ping {
+                self.send(json!({"type":"ping"}));
+                ping = Instant::now() + Duration::from_secs(5);
+            }
+            if Instant::now() >= next {
+                let now = util::local_now();
+                changed |= self.st.now / 60 != now / 60;
+                self.st.now = now;
+                next = Instant::now() + Duration::from_secs(1);
+            }
+            if changed && self.peer.is_some() && !self.quit {
+                let mut scene = self.scene()?;
+                let wanted: Vec<_> = self.st.wanted.borrow_mut().drain().collect();
+                if !wanted.is_empty() {
+                    for k in wanted {
+                        let b = crate::icons::load(&k).map(|p| Bitmap::new(p.w, p.h, p.bgra));
+                        self.st.icons.borrow_mut().insert(k, b);
+                    }
+                    scene = self.scene()?;
+                }
+                self.send(scene);
+                changed = false;
+            }
+        }
+        self.send(json!({"type":"restore"}));
+        Ok(())
+    }
+    fn current(&self, id: usize) -> bool {
+        self.peer.as_ref().is_some_and(|(n, _)| *n == id)
+    }
+    fn event(&mut self, v: &Value) -> bool {
+        match string(&v["type"]) {
+            "hello" => {
+                let Ok(monitors) = serde_json::from_value::<Vec<scene::Monitor>>(v["monitors"].clone()) else { return false };
+                if monitors.is_empty() || monitors.len() > 32 || monitors.iter().any(|m| m.w < 100. || m.h < 100. || m.w > 32768. || m.h > 32768.) {
+                    return false;
+                }
+                self.st.main = monitors.iter().position(|m| m.primary).unwrap_or(0) as isize;
+                self.st.monitor = self.st.main;
+                self.monitors = monitors;
+                self.windows(&v["windows"]);
+                self.st.look.animations = v["animations"].as_bool().unwrap_or(true);
+            }
+            "windows" => self.windows(&v["windows"]),
+            "shortcut" => self.shortcut(string(&v["key"]), v["shift"] == true),
+            "dismiss" => self.open(None),
+            "pointer" => return self.pointer_event(v),
+            "key" => {
+                if !self.edit_key(v) {
+                    self.key(v)
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+    fn open(&mut self, w: Option<What>) {
+        self.st.selected = 0;
+        self.st.field = match w {
+            Some(What::Start) => Some(Field::Search),
+            Some(What::Switcher) => Some(Field::Filter),
+            Some(What::Clips) => Some(Field::Clips),
+            _ => None,
+        };
+        if let Some(f) = self.st.field {
+            self.st.drafts.remove(&f);
+        }
+        self.st.results.clear();
+        self.hover = None;
+        self.panel = w;
+        self.focus = None;
+        self.scroll = 0.;
+    }
+    fn hit(&self, x: f32, y: f32) -> Option<usize> {
+        self.targets.iter().rposition(|t| t.spot.r.contains(x, y))
+    }
+    fn pointer_event(&mut self, v: &Value) -> bool {
+        let (x, y) = (number(&v["x"]), number(&v["y"]));
+        let hit = self.hit(x, y);
+        let old = self.hit(self.pointer.0, self.pointer.1);
+        self.pointer = (x, y);
+        match string(&v["kind"]) {
+            "leave" => {
+                self.pointer = (-1., -1.);
+                self.hover = matches!(self.panel, Some(What::Windows(_))).then(|| (Instant::now() + Duration::from_millis(450), None));
+                return old.is_some();
+            }
+            "move" => {
+                if hit != old && self.down.is_none() && matches!(self.panel, None | Some(What::Windows(_))) {
+                    self.hover = None;
+                    if let Some(t) = hit.and_then(|i| self.targets.get(i)) {
+                        if let Act::App(id) = &t.spot.act {
+                            self.at = (x, y);
+                            self.st.monitor = t.monitor;
+                            if !self.st.windows_on(id, t.monitor).is_empty() {
+                                self.hover = Some((Instant::now() + Duration::from_millis(350), Some(id.clone())));
+                            }
+                        }
+                    }
+                }
+                return hit != old;
+            }
+            "scroll" => self.scroll = (self.scroll + number(&v["delta"]) * 42.).clamp(0., self.max_scroll),
+            "down" => {
+                self.hover = None;
+                self.down = hit.map(|i| (i, x, y));
+                self.focus = None;
+            }
+            "up" => {
+                let Some((i, x0, y0)) = self.down.take() else { return false };
+                let Some(t) = self.targets.get(i) else { return false };
+                self.st.monitor = t.monitor;
+                self.at = (x, y);
+                if (x - x0).hypot(y - y0) > 8. {
+                    if let Act::Window(id) = t.spot.act {
+                        if let Some((monitor, _)) = self.monitors.iter().enumerate().find(|(_, m)| rect(m.x, m.y, m.w, m.h).contains(x, y)) {
+                            self.send(json!({"type":"window","action":"move","id":id,"monitor":monitor,"x":x,"y":y}));
+                            self.open(None);
+                        }
+                    } else if let (Some(a), Some(b)) = (&t.spot.drag, hit.and_then(|j| self.targets[j].spot.drag.as_ref())) {
+                        let order = &mut self.st.order;
+                        if let (Some(from), Some(to)) = (order.iter().position(|i| i == a), order.iter().position(|i| i == b)) {
+                            let item = order.remove(from);
+                            order.insert(to, item);
+                            let pins = self.st.pins().to_vec();
+                            self.st.cfg.bar.pins = Some(self.st.order.iter().filter(|id| pins.contains(id)).cloned().collect());
+                            self.save();
+                        }
+                    } else if let (Some(a), Some(b)) = (t.island, hit.and_then(|j| self.targets[j].island)) {
+                        let order = &mut self.st.cfg.bar.order;
+                        if let (Some(a), Some(b)) = (order.iter().position(|k| *k == a), order.iter().position(|k| *k == b)) {
+                            let item = order.remove(a);
+                            order.insert(b, item);
+                            self.save();
+                        }
+                    }
+                } else if hit == Some(i) {
+                    let a = if v["button"] == 2 {
+                        match &t.spot.act {
+                            Act::App(id) if self.st.cfg.bar.middle_click_closes => Act::CloseApp(id.clone()),
+                            Act::App(id) => Act::NewWindow(id.clone()),
+                            _ => Act::None,
+                        }
+                    } else if v["button"] == 3 {
+                        if matches!(t.spot.alt, Act::None) && t.island.is_some() {
+                            Act::Open(What::Menu(Menu::Bar))
+                        } else {
+                            t.spot.alt.clone()
+                        }
+                    } else {
+                        t.spot.act.clone()
+                    };
+                    self.act(a);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+    fn key(&mut self, v: &Value) {
+        match string(&v["key"]) {
+            "Escape" => self.open(None),
+            "Tab" => {
+                let iter = self.targets.iter().enumerate().filter(|(_, t)| t.island.is_none()).map(|(i, _)| i);
+                self.focus = if v["shift"] == true {
+                    iter.clone().rev().find(|i| Some(*i) < self.focus).or_else(|| iter.last())
+                } else {
+                    iter.clone().find(|i| Some(*i) > self.focus).or_else(|| iter.into_iter().next())
+                };
+            }
+            "Return" | "space" => {
+                if let Some(t) = self.focus.and_then(|i| self.targets.get(i)) {
+                    self.act(t.spot.act.clone())
+                }
+            }
+            _ => {}
+        }
+    }
+    fn save(&mut self) {
+        self.st.cfg.repair();
+        self.arrange();
+        self.appearance();
+        if let Err(e) = self.st.cfg.save(&config_file()) {
+            eprintln!("Could not save settings: {e}");
+        }
+    }
+    fn act(&mut self, a: Act) {
+        if matches!(self.panel, Some(What::Menu(_))) {
+            self.open(None);
+        }
+        match a {
+            Act::Toggle(w) if self.panel.as_ref() == Some(&w) => self.open(None),
+            Act::Open(w) | Act::Toggle(w) => self.open(Some(w)),
+            Act::Close => self.open(None),
+            Act::Set(f) => {
+                f(&mut self.st.cfg);
+                self.save();
+            }
+            Act::Quit => self.quit = true,
+            Act::Field(f) => {
+                self.st.field = Some(f);
+                self.focus = None;
+            }
+            _ => self.app_act(a),
+        }
+    }
+}
+impl Drop for Shell {
+    fn drop(&mut self) {
+        for path in self.frames.union(&self.retired) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }

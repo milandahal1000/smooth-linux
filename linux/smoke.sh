@@ -4,7 +4,17 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 exe=$(realpath "${1:-target/debug/smooth}")
 d=$(mktemp -d)
-trap 'rm -rf "$d"' EXIT
+cleanup() {
+    for i in {1..20}; do
+        if ! mountpoint -q "$d/doc"; then
+            rm -rf --one-file-system "$d"
+            return
+        fi
+        sleep .1
+    done
+    echo "Waiting for portal mount to exit at $d/doc" >&2
+}
+trap cleanup EXIT
 export XDG_RUNTIME_DIR=$d HOME=$d SMOOTH_HOME=$d/data LIBGL_ALWAYS_SOFTWARE=1 GSETTINGS_BACKEND=memory
 export XDG_CONFIG_HOME=$d/config XDG_DATA_HOME=$d/share XDG_CACHE_HOME=$d/cache
 unset DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS XDG_SESSION_ID

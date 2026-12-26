@@ -27,8 +27,10 @@ const PAGES: &[(&str, &str, char)] = &[
     ("Printers and scanners", "ms-settings:printers", g::FILE),
     ("Accounts", "ms-settings:yourinfo", g::PERSON),
     ("Privacy and security", "ms-settings:privacy", g::SHIELD),
+    #[cfg(windows)]
     ("Windows Security", "windowsdefender:", g::SHIELD),
     ("Night light", "ms-settings:nightlight", g::NIGHT),
+    #[cfg(windows)]
     ("Taskbar", "ms-settings:taskbar", g::APPS),
     ("About this PC", "ms-settings:about", g::INFO),
 ];
@@ -50,7 +52,7 @@ pub fn place(st: &State, id: &str) -> Option<(char, &'static str, Act)> {
     let act = match a {
         // A pinned program goes by its path.
         None if id.contains(":\\") => Act::Reveal(id.into()),
-        Some(a) if a.target.contains(":\\") => Act::Reveal(a.target.clone()),
+        Some(a) if a.target.contains(":\\") || std::path::Path::new(&a.target).is_absolute() => Act::Reveal(a.target.clone()),
         Some(a) if !a.place.is_empty() => Act::Url(a.place.clone()),
         _ => return None,
     };
@@ -59,7 +61,7 @@ pub fn place(st: &State, id: &str) -> Option<(char, &'static str, Act)> {
 /// What else can be done with an app: to run it, to have it at hand, to be rid of it.
 pub fn with_app(st: &State, id: &str) -> [Vec<(char, &'static str, Act)>; 3] {
     let mut run = vec![];
-    if !id.starts_with("steam:") {
+    if cfg!(windows) && !id.starts_with("steam:") {
         run.push((g::SHIELD, tr("Run as administrator"), Act::Admin(id.into())));
     }
     run.extend(place(st, id));
@@ -75,7 +77,7 @@ pub fn with_app(st: &State, id: &str) -> [Vec<(char, &'static str, Act)>; 3] {
         Remove::No => vec![],
         // Steam asks by itself, and the list of Windows has a button of its own.
         Remove::Steam(_) => vec![(g::DELETE, tr("Uninstall…"), Act::Uninstall(id.into()))],
-        Remove::List => vec![(g::DELETE, tr("Uninstall…"), Act::Url("ms-settings:appsfeatures".into()))],
+        Remove::List => vec![(g::DELETE, if cfg!(windows) { tr("Uninstall…") } else { tr("Installed apps") }, Act::Url("ms-settings:appsfeatures".into()))],
         Remove::Package(_) | Remove::Entry(_) => vec![(g::DELETE, tr("Uninstall…"), Act::Open(What::Menu(Menu::Uninstall(id.into()))))],
     };
     [run, v, gone]

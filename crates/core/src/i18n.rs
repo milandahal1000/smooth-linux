@@ -18,6 +18,37 @@ fn table() -> &'static HashMap<&'static str, &'static str> {
 }
 
 pub fn tr(en: &'static str) -> &'static str {
+    // Shared views name platform actions with their original English keys.
+    #[cfg(target_os = "linux")]
+    let en = match en {
+        "Start with Windows" => "Start at login",
+        "The Windows taskbar hides while this runs" => "Hide the GNOME panel while Smooth runs",
+        "Like Windows" => "Like GNOME",
+        "As in Windows" => "As in GNOME",
+        "Windows key and Alt+Tab" => "Super and Alt+Tab",
+        "The Windows key opens Start and search" => "Super opens Start and search",
+        "Windows settings" => "GNOME Settings",
+        "Windows Update" => "Software updates",
+        "Animation effects are switched off in Windows, so everything appears at once here too." => "Animations are disabled in GNOME Settings.",
+        "Uses the index Windows already keeps" => "Search visible files in your home folder",
+        "Windows is not sharing notifications" => "Notifications are unavailable",
+        "Allow access in Windows settings" => "Check notification settings",
+        "Windows shows its own banners too" => "GNOME also displays notification banners",
+        "Taken over from Windows" => "GNOME shortcuts",
+        "Windows key" => "Super key",
+        "Start, Win+1–9, Win+A, Win+B, Win+S" => "Start, Super+1–9, Super+A",
+        "The pill shows the volume instead of the Windows bubble" => "Show volume changes in the pill",
+        "Passwords from password managers are always skipped" => "Apps must mark sensitive clipboard data as private",
+        "GitHub is asked for new versions, unless you switch that off. The rest only if you switch it on: weather (Open-Meteo), calendars at the addresses you add, public contributions from GitHub. Web searches open in your browser." => "Weather, calendars and GitHub activity use the network when configured. Web searches open in your browser.",
+        "Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft." => "Free software under the GPL 3.0 licence.",
+        "The Windows taskbar comes back at once" => "Restore the GNOME panel",
+        "Windows hides the network list" => "Network list unavailable",
+        "Allow location access for desktop apps" => "Check Wi-Fi settings",
+        "Task Manager" => "System Monitor",
+        "Paste" => "Copy",
+        "Cast" => "Displays",
+        _ => en,
+    };
     if polish() {
         table().get(en).copied().unwrap_or(en)
     } else {

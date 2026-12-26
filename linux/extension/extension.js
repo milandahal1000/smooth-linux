@@ -92,7 +92,10 @@ export default class Smooth extends Extension {
                     this._modal(false);
                     this._visibility();
                 });
-                this._listen(Main.overview, 'hidden', () => this._visibility());
+                this._listen(Main.overview, 'hidden', () => {
+                    this._visibility();
+                    this._apply();
+                });
                 this._listen(global.stage, 'captured-event', (_, e) => this._input(e));
                 this._hello();
                 this._read(token);
@@ -554,11 +557,25 @@ export default class Smooth extends Extension {
         const t = Clutter.EventType;
         const type = e.type();
         if (type === t.KEY_PRESS || type === t.KEY_RELEASE) {
+            const symbol = e.get_key_symbol();
+            // A fast Alt+Tab can release Alt before the switcher's first frame.
+            if (type === t.KEY_RELEASE && this._waitingAlt && (symbol === Clutter.KEY_Alt_L || symbol === Clutter.KEY_Alt_R)) {
+                this._waitingAlt = false;
+                this._send({type: 'key', key: Clutter.keyval_name(symbol), text: '', pressed: false});
+                return Clutter.EVENT_PROPAGATE;
+            }
+            if (this._chord === symbol) {
+                if (type === t.KEY_RELEASE)
+                    this._chord = null;
+                return Clutter.EVENT_STOP;
+            }
             if (!this._grab || global.stage.get_grab_actor() !== global.stage)
                 return Clutter.EVENT_PROPAGATE;
-            const key = Clutter.keyval_name(e.get_key_symbol());
+            const key = Clutter.keyval_name(symbol);
             const unicode = e.get_key_unicode();
-            const text = typeof unicode === 'string' ? unicode : unicode > 31 ? String.fromCodePoint(unicode) : '';
+            let text = typeof unicode === 'string' ? unicode : unicode > 31 ? String.fromCodePoint(unicode) : '';
+            if (text.codePointAt(0) < 32 || text.codePointAt(0) === 127)
+                text = '';
             this._send({type: 'key', key, text, pressed: type === t.KEY_PRESS, ...modifiers(e.get_state())});
             return Clutter.EVENT_STOP;
         }
@@ -576,12 +593,14 @@ export default class Smooth extends Extension {
                 this._visibility();
             }
         }
-        if (this._current.magnify) {
+        const hit = [...this._layers.values()].reverse().find(r =>
+            r.layer.reactive !== false && inside(r.layer, x, y) && r.actor.visible);
+        if (this._current.magnify && (hit || this._hover)) {
             for (const {actor, layer} of this._layers.values()) {
                 if (!layer.sprite || !actor.visible)
                     continue;
                 const distance = Math.hypot(layer.x + layer.w / 2 - x, layer.y + layer.h / 2 - y);
-                const strength = Math.max(0, 1 - distance / 64);
+                const strength = hit ? Math.max(0, 1 - distance / 64) : 0;
                 const scale = 1 + strength * ((kind === 'down' || this._pressed && kind !== 'up') ? -0.18 : 0.38);
                 if (actor.scale_x !== scale || actor.get_transition('scale-x')) {
                     const sign = this._current.edge === 'top' ? 1 : -1;
@@ -590,8 +609,6 @@ export default class Smooth extends Extension {
                 }
             }
         }
-        const hit = [...this._layers.values()].reverse().find(r =>
-            r.actor.reactive && r.actor.visible && inside(r.layer, x, y));
         if (!hit && !this._pressed) {
             if (kind === 'down' && this._current.keyboard)
                 this._send({type: 'dismiss'});
@@ -622,13 +639,40 @@ export default class Smooth extends Extension {
         const display = global.display;
         if (this._keySignals)
             this._clear(this._keySignals);
+        for (const id of this._extraKeys?.keys() ?? []) {
+            display.ungrab_accelerator(id);
+            Main.wm.allowKeybinding(Meta.external_binding_name_for_action(id), Shell.ActionMode.NONE);
+        }
+        this._extraKeys = new Map();
+        this._chord = null;
+        this._waitingAlt = false;
         this._keySignals = [];
         if (this._overlayId && GObject.signal_handler_is_connected(display, this._overlayId))
             GObject.signal_handler_unblock(display, this._overlayId);
         this._overlayId = null;
         if (!keys.length)
             return;
-        const send = (key, shift = false) => this._send({type: 'shortcut', key, shift});
+        const send = (key, shift = false) => this._send({type: 'shortcut', key, shift,
+            monitor: display.get_current_monitor()});
+        const accelerator = (combo, key, shift) => {
+            const id = display.grab_accelerator(combo, Meta.KeyBindingFlags.IGNORE_AUTOREPEAT);
+            if (id === Meta.KeyBindingAction.NONE)
+                return; // Already assigned by another extension or the user.
+            this._extraKeys.set(id, [key, shift]);
+            Main.wm.allowKeybinding(Meta.external_binding_name_for_action(id), Shell.ActionMode.NORMAL);
+        };
+        if (keys.includes('apps')) {
+            for (let n = 1; n <= 9; n++)
+                accelerator('<Super><Shift>' + n, String(n), true);
+        }
+        if (keys.includes('tray'))
+            accelerator('<Super>b', 'tray', false);
+        if (this._extraKeys.size) {
+            this._listen(display, 'accelerator-activated', (_display, id) => {
+                if (this._extraKeys.has(id) && userMode() && Main.actionMode === Shell.ActionMode.NORMAL)
+                    send(...this._extraKeys.get(id));
+            }, this._keySignals);
+        }
         if (keys.includes('start')) {
             this._overlayId = GObject.signal_handler_find(display, {signalId: 'overlay-key'});
             if (this._overlayId)
@@ -655,18 +699,21 @@ export default class Smooth extends Extension {
             const name = binding.get_name();
             const flags = modifiers(event.get_state());
             let key;
-            if (flags.alt && symbol === Clutter.KEY_Tab && name.startsWith('switch-applications'))
+            if (flags.alt && [Clutter.KEY_Tab, Clutter.KEY_ISO_Left_Tab].includes(symbol) && name.startsWith('switch-applications'))
                 key = 'switcher';
             else if (name === 'toggle-message-tray' && symbol === Clutter.KEY_v)
                 key = 'clips';
             else if (name === 'toggle-application-view' && symbol === Clutter.KEY_a)
                 key = 'quick';
-            else if (keys.includes('apps') && /^(switch-to|open-new-window)-application-[1-9]$/.test(name)) {
-                send(name.at(-1), name.startsWith('open-new'));
+            else if (keys.includes('apps') && /^switch-to-application-[1-9]$/.test(name)) {
+                this._chord = event.get_key_symbol();
+                send(name.at(-1), false);
                 return true;
             }
             if (!key || !keys.includes(key))
                 return pass();
+            this._chord = event.get_key_symbol();
+            this._waitingAlt = key === 'switcher';
             send(key, flags.shift);
             return true;
         }, this._keySignals);

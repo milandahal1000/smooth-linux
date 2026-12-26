@@ -139,7 +139,13 @@ pub fn body(ui: &mut Ui) {
 fn results(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     let mut foot = a.cut_bottom(20.0);
-    for (key, what) in [("Enter", tr("Open")), ("Ctrl + Enter", tr("As administrator")), ("↑ ↓", tr("Choose")), ("Esc", tr("Close"))] {
+    for (key, what) in [
+        ("Enter", tr("Open")),
+        #[cfg(windows)]
+        ("Ctrl + Enter", tr("As administrator")),
+        ("↑ ↓", tr("Choose")),
+        ("Esc", tr("Close")),
+    ] {
         let w = ui.p.measure(key, 11.0, 600) + 12.0;
         let k = foot.cut_left(w);
         ui.p.fill(k, 6.0, c.track);
