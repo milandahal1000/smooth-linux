@@ -3,6 +3,8 @@
 mod apps;
 mod bridge;
 mod scene;
+mod system;
+pub(crate) mod tray;
 use crate::state::*;
 use bridge::Event;
 use serde_json::{json, Value};
@@ -117,6 +119,9 @@ impl Shell {
         app.st.apps = os::apps::list();
         app.st.taskbar_pins = os::apps::taskbar_pins();
         app.arrange();
+        if !app.testing {
+            tray::start(app.tx.clone(), trial);
+        }
         Ok(app)
     }
     fn appearance(&mut self) {
@@ -147,6 +152,17 @@ impl Shell {
         let mut next = Instant::now();
         let mut ping = next;
         let mut changed = false;
+        // A bounded queue coalesces requests if hardware is slow to answer.
+        let (sample, requests) = mpsc::sync_channel(1);
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            while requests.recv().is_ok() {
+                if tx.send(Event::System(Box::new(system::poll()))).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut sample_at = next;
         while !self.quit {
             let wake = self.hover.as_ref().map_or(next, |(t, _)| next.min(*t));
             let first = rx.recv_timeout(wake.saturating_duration_since(Instant::now())).ok();
@@ -167,6 +183,14 @@ impl Shell {
                         self.st.results.extend(hits.iter().map(crate::search::file_hit));
                         crate::search::sort(&mut self.st.results);
                         changed = true;
+                    }
+                    Event::Tray(u) => changed |= u.apply(&mut self.st),
+                    Event::System(snapshot) => {
+                        let volume = self.st.volume_until;
+                        changed |= snapshot.apply(&mut self.st);
+                        if !self.st.cfg.general.media_keys {
+                            self.st.volume_until = volume;
+                        }
                     }
                     Event::Control(c) => {
                         if c == "quit" || c == "restore" {
@@ -195,6 +219,14 @@ impl Shell {
                 let now = util::local_now();
                 changed |= self.st.now / 60 != now / 60;
                 self.st.now = now;
+                if self.peer.is_some() && !self.testing && Instant::now() >= sample_at {
+                    let _ = sample.try_send(());
+                    sample_at = next + Duration::from_secs(2);
+                }
+                if self.st.volume_until.is_some_and(|t| t <= Instant::now()) {
+                    self.st.volume_until = None;
+                    changed = true;
+                }
                 next = Instant::now() + Duration::from_secs(1);
             }
             if changed && self.peer.is_some() && !self.quit {
@@ -300,7 +332,10 @@ impl Shell {
                 let Some(t) = self.targets.get(i) else { return false };
                 self.st.monitor = t.monitor;
                 self.at = (x, y);
-                if (x - x0).hypot(y - y0) > 8. {
+                if let Act::Slide(slide) = &t.spot.act {
+                    let r = t.spot.r;
+                    self.slide(slide.clone(), ((x - r.x - r.h / 2.) / (r.w - r.h).max(1.)).clamp(0., 1.));
+                } else if (x - x0).hypot(y - y0) > 8. {
                     if let Act::Window(id) = t.spot.act {
                         if let Some((monitor, _)) = self.monitors.iter().enumerate().find(|(_, m)| rect(m.x, m.y, m.w, m.h).contains(x, y)) {
                             self.send(json!({"type":"window","action":"move","id":id,"monitor":monitor,"x":x,"y":y}));
@@ -349,6 +384,13 @@ impl Shell {
     fn key(&mut self, v: &Value) {
         match string(&v["key"]) {
             "Escape" => self.open(None),
+            "Left" | "Right" => {
+                if let Some(t) = self.focus.and_then(|i| self.targets.get(i)) {
+                    if let Act::Slide(s) = &t.spot.act {
+                        self.slide(s.clone(), (t.spot.value + if v["key"] == "Left" { -0.05 } else { 0.05 }).clamp(0., 1.));
+                    }
+                }
+            }
             "Tab" => {
                 let iter = self.targets.iter().enumerate().filter(|(_, t)| t.island.is_none()).map(|(i, _)| i);
                 self.focus = if v["shift"] == true {
@@ -373,6 +415,23 @@ impl Shell {
             eprintln!("Could not save settings: {e}");
         }
     }
+    fn slide(&mut self, slide: Slide, v: f32) {
+        use smooth_core::config::Bar;
+        match slide {
+            Slide::Tint => {
+                self.st.cfg.look.tint = 0.3 + v * 0.65;
+                self.save();
+            }
+            Slide::IconSize => {
+                self.st.cfg.bar.icon_size = Bar::ICON_SIZE_MIN + v * (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN);
+                self.save();
+            }
+            _ if !self.testing => {
+                system::action(&Act::Slide(slide), &self.st, v);
+            }
+            _ => {}
+        }
+    }
     fn act(&mut self, a: Act) {
         if matches!(self.panel, Some(What::Menu(_))) {
             self.open(None);
@@ -389,6 +448,18 @@ impl Shell {
             Act::Field(f) => {
                 self.st.field = Some(f);
                 self.focus = None;
+            }
+            Act::Tray(i) | Act::TrayMenu(i) => {
+                if let Some(menu) = tray::click(&self.st, i, matches!(a, Act::TrayMenu(_)), self.at) {
+                    self.open(Some(What::Menu(menu)));
+                }
+            }
+            Act::TrayCommand(key, id) => tray::choose(&key, id),
+            Act::Mixer => self.st.mixer ^= true,
+            _ if !self.testing && system::action(&a, &self.st, 0.) => {
+                if matches!(a, Act::Session(_) | Act::Connect(..)) {
+                    self.open(None);
+                }
             }
             _ => self.app_act(a),
         }

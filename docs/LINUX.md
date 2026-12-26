@@ -10,7 +10,7 @@ From the repository root use `linux/cargo test --workspace --locked` or `linux/c
 - [x] Native painting and offline view rendering
 - [x] GNOME 51 shell adapter, monitor layout and floating islands
 - [x] Apps, search, pinned tasks, live windows and switcher
-- [ ] System status, quick settings, audio, networking and tray
+- [x] System status, quick settings, audio, networking and tray
 - [ ] Home, media, calendar, timers, widgets and notifications
 - [ ] Clipboard, stash, images, files and screenshots
 - [ ] Panel and shortcut replacement, recovery and conflict handling

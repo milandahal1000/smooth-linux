@@ -205,6 +205,8 @@ pub enum Act {
     Plan(u128),
     Tray(usize),
     TrayMenu(usize),
+    #[cfg(target_os = "linux")]
+    TrayCommand(String, i32),
     Wallpaper(String),
     ScreenDay(i64),
     Url(String),
