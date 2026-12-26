@@ -9,6 +9,15 @@ license.workspace = true
 
 [dependencies]
 smooth-core.workspace = true
+[target.'cfg(windows)'.dependencies]
 windows.workspace = true
 windows-core.workspace = true
 windows-collections.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+cairo-rs = { version = "0.21", features = ["png"] }
+gdk-pixbuf = "0.21"
+gio = "0.21"
+glib = "0.21"
+serde.workspace = true
+serde_json.workspace = true

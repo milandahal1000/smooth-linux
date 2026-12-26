@@ -1,0 +1,4 @@
+FROM registry.fedoraproject.org/fedora:45
+RUN dnf install --setopt=max_parallel_downloads=16 --setopt=install_weak_deps=False -y cargo rustfmt clippy gcc pkgconf-pkg-config pango-devel cairo-devel gdk-pixbuf2-devel glib2-devel adwaita-sans-fonts google-noto-emoji-color-fonts && dnf clean all
+RUN dnf install -y --setopt=install_weak_deps=False cairo-gobject-devel && dnf clean all
+WORKDIR /src

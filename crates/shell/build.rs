@@ -1,4 +1,5 @@
 //! Gives the program its icon, its manifest and what Explorer says about it.
+#[cfg(windows)]
 fn main() {
     println!("cargo:rerun-if-changed=res");
     let mut r = winresource::WindowsResource::new();
@@ -8,3 +9,6 @@ fn main() {
         println!("cargo:warning=no icon: {e}");
     }
 }
+
+#[cfg(not(windows))]
+fn main() {}

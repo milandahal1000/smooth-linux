@@ -1,12 +1,17 @@
 //! Print what the modules see. `cargo run -p smooth-platform --example probe -- wins apps`
+#[cfg(windows)]
 use smooth_platform::*;
+#[cfg(windows)]
 use std::time::Instant;
+#[cfg(windows)]
 fn show<T: std::fmt::Debug>(what: &'static str) -> Post<T> {
     std::sync::Arc::new(move |v| println!("{what}: {v:?}"))
 }
+#[cfg(windows)]
 fn wait(ms: u64) {
     std::thread::sleep(std::time::Duration::from_millis(ms));
 }
+#[cfg(windows)]
 fn main() {
     unsafe {
         let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
@@ -147,3 +152,6 @@ fn main() {
         println!("   {:?}", t.elapsed());
     }
 }
+
+#[cfg(not(windows))]
+fn main() {}

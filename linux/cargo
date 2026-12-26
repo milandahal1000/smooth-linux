@@ -1,0 +1,6 @@
+#!/bin/sh
+# Rootless Fedora toolchain. Keep both registry and build products outside the sources.
+set -eu
+cd "$(dirname "$0")/.."
+podman image exists localhost/smooth-build || podman build -t smooth-build -f linux/Containerfile linux
+exec podman run --rm --security-opt label=disable --userns=keep-id -v "$PWD:/src" -e CARGO_HOME=/src/target/cargo-home -e CARGO_BUILD_JOBS=4 localhost/smooth-build cargo "$@"
