@@ -68,18 +68,20 @@ fn power_mode(bus: &Bus) -> Option<Mode> {
 #[derive(Debug)]
 struct Backlight {
     serial: u32,
+    ddc: Option<Ddc>,
     connector: String,
     min: i32,
     max: i32,
     screen: Screen,
 }
 fn backlights(bus: &Bus) -> Vec<Backlight> {
-    let Some((serial, entries)) = bus.props(DISPLAY, DISPLAY_PATH, DISPLAY).get("Backlight").and_then(Variant::get::<(u32, Vec<Dict>)>) else { return vec![] };
-    if entries.is_empty() {
+    let external = std::env::var("SMOOTH_DDC").as_deref() == Ok("1") && std::env::var_os("SMOOTH_TEST").is_none();
+    let (serial, entries) = bus.props(DISPLAY, DISPLAY_PATH, DISPLAY).get("Backlight").and_then(Variant::get::<(u32, Vec<Dict>)>).unwrap_or_default();
+    if entries.is_empty() && !external {
         return vec![];
     }
     let Some(layout) = bus.call(DISPLAY, DISPLAY_PATH, DISPLAY, "GetCurrentState", ().to_variant()).and_then(|v| v.try_child_value(2)) else { return vec![] };
-    entries
+    let mut result: Vec<_> = entries
         .into_iter()
         .filter_map(|p| {
             if !p.get("active")?.get::<bool>()? {
@@ -95,15 +97,117 @@ fn backlights(bus: &Bus) -> Vec<Backlight> {
                 return None;
             }
             let level = ((value - min) as f32 / (max - min) as f32).clamp(0., 1.);
-            Some(Backlight { serial, connector: connector.into(), min, max, screen: Screen { monitor, level } })
+            Some(Backlight { serial, ddc: None, connector: connector.into(), min, max, screen: Screen { monitor, level } })
         })
-        .collect()
+        .collect();
+    if external {
+        let candidates = ddc_buses();
+        for (i, logical) in layout.iter().enumerate() {
+            let monitor = i as isize;
+            if result.iter().any(|b| b.screen.monitor == monitor) {
+                continue;
+            }
+            let Some(physical) = logical.try_child_value(5) else { continue };
+            // Do not choose one physical display for a mirrored output.
+            if physical.n_children() != 1 {
+                continue;
+            }
+            let Some(connector) = physical.child_value(0).try_child_value(0).and_then(|v| v.get::<String>()) else { continue };
+            let Some(dev) = candidates.get(&connector) else { continue };
+            let Some((current, max)) = ddc_read(dev) else { continue };
+            let level = current as f32 / max as f32;
+            result.push(Backlight { serial, connector, min: 0, max, ddc: Some(dev.clone()), screen: Screen { monitor, level } });
+        }
+    }
+    result
+}
+
+// Never enumerate arbitrary I²C buses. Use the DDC link exported by a single
+// connected DRM connector and include EDID in the cache key across hotplugs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Ddc {
+    bus: u32,
+    edid: Vec<u8>,
+}
+fn unique_monitors(v: Vec<(String, Ddc)>) -> HashMap<String, Ddc> {
+    v.iter().filter(|(n, d)| v.iter().filter(|(m, e)| m == n || e.bus == d.bus).count() == 1).cloned().collect()
+}
+fn ddc_buses() -> HashMap<String, Ddc> {
+    let Ok(drm) = fs::read_dir("/sys/class/drm") else { return HashMap::new() };
+    unique_monitors(
+        drm.flatten()
+            .filter_map(|e| {
+                let name = e.file_name().into_string().ok()?;
+                let (_, name) = name.split_once('-')?;
+                if !["DP-", "HDMI-A-", "DVI-D-", "DVI-I-"].iter().any(|s| name.starts_with(s)) {
+                    return None;
+                }
+                let path = e.path();
+                if fs::read_to_string(path.join("status")).ok()?.trim() != "connected" {
+                    return None;
+                }
+                let bus = fs::canonicalize(path.join("ddc")).ok()?.file_name()?.to_str()?.strip_prefix("i2c-")?.parse().ok()?;
+                let edid = fs::read(path.join("edid")).ok()?;
+                (edid.len() >= 128).then_some((name.to_owned(), Ddc { bus, edid }))
+            })
+            .collect(),
+    )
+}
+fn ddc_level(text: &str) -> Option<(i32, i32)> {
+    text.lines().find_map(|line| {
+        let words = line.split_ascii_whitespace().collect::<Vec<_>>();
+        let ["VCP", "10", "C", current, max] = words.as_slice() else { return None };
+        let (current, max) = (current.parse::<u16>().ok()?, max.parse::<u16>().ok()?);
+        (current <= max && max != 0).then_some((i32::from(current), i32::from(max)))
+    })
+}
+fn ddc_command(bus: u32, args: &[&str]) -> Option<String> {
+    let out = Command::new("timeout").args(["-k", "1", "4", "ddcutil", "--bus", &bus.to_string()]).args(args).env("LC_ALL", "C").stdin(Stdio::null()).output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+struct Reading {
+    dev: Ddc,
+    at: Instant,
+    value: Option<(i32, i32)>,
+}
+static DDC: Mutex<Vec<Reading>> = Mutex::new(Vec::new());
+fn ddc_read(dev: &Ddc) -> Option<(i32, i32)> {
+    let mut cache = DDC.lock().ok()?;
+    if let Some(r) = cache.iter().find(|r| r.dev == *dev && r.at.elapsed() < Duration::from_secs(60)) {
+        return r.value;
+    }
+    let prev = cache.iter().find(|r| r.dev == *dev).and_then(|r| r.value);
+    cache.retain(|r| r.dev.bus != dev.bus);
+    let at = Instant::now();
+    cache.push(Reading { dev: dev.clone(), at, value: prev });
+    let d = dev.clone();
+    std::thread::spawn(move || {
+        let value = ddc_command(d.bus, &["--terse", "getvcp", "10"]).and_then(|s| ddc_level(&s));
+        if let Ok(mut cache) = DDC.lock() {
+            if let Some(r) = cache.iter_mut().find(|r| r.dev == d && r.at == at) {
+                r.value = value;
+            }
+        }
+    });
+    prev
 }
 
 fn set_brightness(monitor: isize, v: f32) -> bool {
     let Some(bus) = Bus::get(BusType::Session) else { return false };
     let Some(b) = backlights(&bus).into_iter().find(|b| b.screen.monitor == monitor) else { return false };
     let value = b.min + ((b.max - b.min) as f32 * v).round() as i32;
+    if let Some(d) = b.ddc {
+        if ddc_buses().get(&b.connector) != Some(&d) || ddc_command(d.bus, &["setvcp", "10", &value.to_string()]).is_none() {
+            return false;
+        }
+        if let Ok(mut cache) = DDC.lock() {
+            if let Some(r) = cache.iter_mut().find(|r| r.dev == d) {
+                r.value = Some((value, b.max));
+                r.at = Instant::now();
+            }
+        }
+        return true;
+    }
     bus.call(DISPLAY, DISPLAY_PATH, DISPLAY, "SetBacklight", (b.serial, b.connector, value).to_variant()).is_some()
 }
 
@@ -263,6 +367,95 @@ fn audio_snapshot(v: &Value, default: &str) -> (audio::Sound, InUse) {
     }
     (sound, usage)
 }
+
+// Camera attribution requires a live link from a physical video source.
+// Screen-sharing sources may also use Video/Source, so exclude them without
+// a camera-specific device property. No frames or stream data are read.
+#[derive(Default)]
+struct CameraGraph {
+    nodes: HashMap<u64, (bool, String, Option<u64>)>,
+    clients: HashMap<u64, String>,
+    links: HashMap<u64, (u64, u64)>,
+}
+impl CameraGraph {
+    fn update(&mut self, events: &[Value]) -> Vec<String> {
+        for e in events {
+            let Some(id) = e["id"].as_u64() else { continue };
+            let info = &e["info"];
+            if info.is_null() {
+                self.nodes.remove(&id);
+                self.clients.remove(&id);
+                self.links.remove(&id);
+                continue;
+            }
+            let p = &info["props"];
+            let name = || ["application.process.binary", "application.name", "node.description"].into_iter().find_map(|k| p[k].as_str()).unwrap_or_default().to_string();
+            match e["type"].as_str() {
+                Some("PipeWire:Interface:Node") if p.is_object() => {
+                    let camera =
+                        p["media.class"] == "Video/Source" && (matches!(p["device.api"].as_str(), Some("v4l2" | "libcamera")) || p["api.v4l2.path"].is_string() || p["api.libcamera.path"].is_string());
+                    self.nodes.insert(id, (camera, name(), p["client.id"].as_u64()));
+                }
+                Some("PipeWire:Interface:Client") if p.is_object() => {
+                    self.clients.insert(id, name());
+                }
+                Some("PipeWire:Interface:Link") => {
+                    self.links.remove(&id);
+                    if info["state"] == "active" {
+                        if let (Some(from), Some(to)) = (info["output-node-id"].as_u64(), info["input-node-id"].as_u64()) {
+                            self.links.insert(id, (from, to));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut users: Vec<_> = self
+            .links
+            .values()
+            .filter_map(|(a, b)| {
+                if !self.nodes.get(a)?.0 {
+                    return None;
+                }
+                let (_, name, client) = self.nodes.get(b)?;
+                let app = client.and_then(|id| self.clients.get(&id)).filter(|n| !n.is_empty()).unwrap_or(name);
+                Some(if app.is_empty() { "Camera".into() } else { app.clone() })
+            })
+            .collect();
+        users.sort();
+        users.dedup();
+        users
+    }
+}
+fn camera_users() -> Vec<String> {
+    static CACHE: Mutex<(Vec<String>, Option<Instant>, bool)> = Mutex::new((Vec::new(), None, false));
+    let Ok(mut cache) = CACHE.lock() else { return vec![] };
+    if !cache.2 && cache.1.is_none_or(|when| when.elapsed() >= Duration::from_secs(60)) {
+        cache.2 = true;
+        std::thread::spawn(|| {
+            // One event stream for the lifetime of the process. setpriv only
+            // supplies a parent-death signal so a killed shell leaves no reader.
+            if let Ok(mut child) = Command::new("setpriv").args(["--pdeathsig", "TERM", "pw-dump", "-m", "-N"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
+                let mut graph = CameraGraph::default();
+                if let Some(out) = child.stdout.take() {
+                    let stream = serde_json::Deserializer::from_reader(std::io::BufReader::new(out)).into_iter::<Vec<Value>>();
+                    for events in stream.map_while(Result::ok) {
+                        let users = graph.update(&events);
+                        if let Ok(mut cache) = CACHE.lock() {
+                            cache.0 = users;
+                        }
+                    }
+                }
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            if let Ok(mut cache) = CACHE.lock() {
+                *cache = (vec![], Some(Instant::now()), false);
+            }
+        });
+    }
+    cache.0.clone()
+}
 fn audio() -> (audio::Sound, InUse) {
     let Some(data) = list() else { return Default::default() };
     let default = pulse(&["get-default-sink"]).unwrap_or_default();
@@ -419,7 +612,8 @@ pub struct Snapshot {
 
 pub fn poll() -> Snapshot {
     let (stats, top) = statistics();
-    let (sound, in_use) = audio();
+    let (sound, mut in_use) = audio();
+    in_use.camera = camera_users();
     let system = Bus::get(BusType::System);
     let mode = system.as_ref().and_then(power_mode);
     let battery = system.as_ref().and_then(|bus| battery(&bus.props("org.freedesktop.UPower", "/org/freedesktop/UPower/devices/DisplayDevice", "org.freedesktop.UPower.Device"), mode));
@@ -520,6 +714,28 @@ pub fn action(a: &Act, st: &State, fraction: f32) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn ddc_maps_only_unique_monitors_and_valid_levels() {
+        let dev = |bus| Ddc { bus, edid: vec![1; 128] };
+        let map = unique_monitors(vec![("DP-1".into(), dev(2)), ("DP-1".into(), dev(3)), ("DP-2".into(), dev(4)), ("DP-3".into(), dev(4)), ("DP-4".into(), dev(5))]);
+        assert_eq!(map, HashMap::from([("DP-4".into(), dev(5))]));
+        assert_eq!(ddc_level("VCP 10 C 33 100"), Some((33, 100)));
+        for response in ["VCP 10 C 0 0", "VCP 10 ERR", "VCP 10 C 101 100", "VCP 12 C 20 100"] {
+            assert!(ddc_level(response).is_none());
+        }
+    }
+    #[test]
+    fn camera_tracks_active_links_and_removes_disconnected_streams() {
+        let mut g = CameraGraph::default();
+        let input = json!({"id":4,"type":"PipeWire:Interface:Node","info":{"props":{"client.id":12}}});
+        let client = json!({"id":12,"type":"PipeWire:Interface:Client","info":{"props":{"application.name":"Call"}}});
+        let desktop = json!({"id":1,"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Video/Source"}}});
+        let link = json!({"id":8,"type":"PipeWire:Interface:Link","info":{"state":"active","input-node-id":4,"output-node-id":1}});
+        assert!(g.update(&[input, client, desktop, link]).is_empty());
+        let cam = json!({"id":1,"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Video/Source","device.api":"libcamera"}}});
+        assert_eq!(g.update(&[cam]), ["Call"]);
+        assert!(g.update(&[json!({"id":8,"info":null})]).is_empty());
+    }
     #[test]
     fn proc_counters_exclude_guest_and_loopback() {
         assert_eq!(cpu("cpu 30 3 7 50 10 2 8 9 8 7"), (119, 60));
