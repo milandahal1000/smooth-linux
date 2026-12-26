@@ -2,6 +2,7 @@
 //! messages, never touch Cairo objects or hold a lock during a repaint.
 mod apps;
 mod bridge;
+mod clips;
 mod feeds;
 mod home;
 mod media;
@@ -57,6 +58,7 @@ pub fn run(args: &[String]) -> io::Result<()> {
 }
 struct Shell {
     st: State,
+    markup: Option<clips::Markup>,
     feeds: feeds::Feeds,
     gfx: Rc<Gfx>,
     dir: PathBuf,
@@ -104,6 +106,7 @@ impl Shell {
         let gfx = Gfx::new()?;
         let mut app = Self {
             st,
+            markup: None,
             feeds: Default::default(),
             gfx,
             dir,
@@ -127,6 +130,7 @@ impl Shell {
         };
         app.appearance();
         app.load_home();
+        app.load_stash();
         app.st.apps = os::apps::list();
         app.st.taskbar_pins = os::apps::taskbar_pins();
         app.arrange();
@@ -241,6 +245,7 @@ impl Shell {
                 changed |= self.st.now / 60 != now / 60;
                 self.st.now = now;
                 changed |= self.tick_home();
+                changed |= self.expire_shot();
                 if self.peer.is_some() && !self.testing {
                     changed |= self.feeds.tick(&mut self.st);
                 }
@@ -290,6 +295,7 @@ impl Shell {
                 self.windows(&v["windows"]);
                 self.st.look.animations = v["animations"].as_bool().unwrap_or(true);
             }
+            "clipboard" | "picked" => return self.clipboard(v),
             "notification" if !self.testing => self.notification(v),
             "dismissed" => self.dismiss_note(v["id"].as_u64().unwrap_or_default() as u32),
             "windows" => self.windows(&v["windows"]),
@@ -318,7 +324,11 @@ impl Shell {
         }
         self.st.results.clear();
         self.hover = None;
+        self.markup = None;
         self.panel = w;
+        if self.panel == Some(What::Clips) {
+            self.refresh_clips();
+        }
         if matches!(self.panel, Some(What::Settings(_))) {
             let s = &mut self.st;
             for (field, value) in [(Field::Github, &s.cfg.feeds.github), (Field::Name, &s.cfg.general.name), (Field::Font, &s.cfg.look.font)] {
@@ -332,6 +342,9 @@ impl Shell {
         self.targets.iter().rposition(|t| t.spot.r.contains(x, y))
     }
     fn pointer_event(&mut self, v: &Value) -> bool {
+        if self.markup.is_some() {
+            return self.draw_input(v);
+        }
         let (x, y) = (number(&v["x"]), number(&v["y"]));
         let hit = self.hit(x, y);
         let old = self.hit(self.pointer.0, self.pointer.1);
@@ -343,6 +356,15 @@ impl Shell {
                 return old.is_some();
             }
             "move" => {
+                if hit != old && self.panel == Some(What::Clips) {
+                    if let Some(t) = hit.and_then(|i| self.targets.get(i)) {
+                        if let Act::Paste(id) = t.spot.act {
+                            if let Some(n) = self.st.clips.iter().position(|&k| k == id) {
+                                self.st.selected = n;
+                            }
+                        }
+                    }
+                }
                 if hit != old && self.down.is_none() && matches!(self.panel, None | Some(What::Windows(_))) {
                     self.hover = None;
                     if let Some(t) = hit.and_then(|i| self.targets.get(i)) {
@@ -372,7 +394,9 @@ impl Shell {
                     let r = t.spot.r;
                     self.slide(slide.clone(), ((x - r.x - r.h / 2.) / (r.w - r.h).max(1.)).clamp(0., 1.));
                 } else if (x - x0).hypot(y - y0) > 8. {
-                    if let Act::Window(id) = t.spot.act {
+                    if let Some(id) = t.spot.take {
+                        self.act(Act::StashCopy(id));
+                    } else if let Act::Window(id) = t.spot.act {
                         if let Some((monitor, _)) = self.monitors.iter().enumerate().find(|(_, m)| rect(m.x, m.y, m.w, m.h).contains(x, y)) {
                             self.send(json!({"type":"window","action":"move","id":id,"monitor":monitor,"x":x,"y":y}));
                             self.open(None);
@@ -507,6 +531,7 @@ impl Shell {
                     self.save();
                 }
             }
+            _ if self.clip_act(&a) => {}
             _ => self.home_action(a),
         }
     }

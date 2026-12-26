@@ -86,6 +86,9 @@ impl Shell {
             }
             return true;
         }
+        if self.clip_key(v) {
+            return true;
+        }
         if matches!(key, "Escape") {
             return false;
         }

@@ -34,6 +34,9 @@ fn owner(w: &What) -> Option<Island> {
 }
 impl Shell {
     pub fn scene(&mut self) -> io::Result<Value> {
+        if self.markup.is_some() {
+            return self.annotate();
+        }
         let mut layers = Vec::new();
         self.targets.clear();
         self.max_scroll = 0.;
@@ -152,7 +155,7 @@ impl Shell {
             reduced: !self.st.look.animations,
         };
         Ok(json!({"type":"scene","layers":layers,"keyboard":self.panel.is_some()&&!self.testing,
-    "notifications":!self.testing&&(cfg.home.notifications||cfg.alerts.in_pill||cfg.alerts.codes),"replace":false,"shortcuts":[],"reserve":0,"edge":if edge==Edge::Bottom{"bottom"}else{"top"},
+    "clipboard":!self.testing&&cfg.feeds.clipboard,"notifications":!self.testing&&(cfg.home.notifications||cfg.alerts.in_pill||cfg.alerts.codes),"replace":false,"shortcuts":[],"reserve":0,"edge":if edge==Edge::Bottom{"bottom"}else{"top"},
     "hide":match cfg.bar.hide{Hide::Never=>"never",Hide::Covered=>"covered",Hide::Always=>"always"},
     "duration":motion.content_in().as_millis(),"animations":self.st.look.animations,"magnify":cfg.bar.magnify}))
     }

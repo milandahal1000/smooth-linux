@@ -12,7 +12,7 @@ From the repository root use `linux/cargo test --workspace --locked` or `linux/c
 - [x] Apps, search, pinned tasks, live windows and switcher
 - [x] System status, quick settings, audio, networking and tray
 - [x] Home, media, calendar, timers, widgets and notifications
-- [ ] Clipboard, stash, images, files and screenshots
+- [x] Clipboard, stash, images, files and screenshots
 - [ ] Panel and shortcut replacement, recovery and conflict handling
 - [ ] User installation, configuration, languages and accessibility
 - [ ] Isolated integration tests and release packaging

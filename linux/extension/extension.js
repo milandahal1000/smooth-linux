@@ -11,6 +11,7 @@ import Shell from 'gi://Shell';
 import St from 'gi://St';
 
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+import {PickPixel} from 'resource:///org/gnome/shell/ui/screenshot.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 const masks = Clutter.ModifierType;
@@ -210,6 +211,10 @@ export default class Smooth extends Extension {
             break;
         case 'clipboard':
             this._copy(msg);
+            break;
+        case 'pick-color':
+            this._modal(false);
+            this._pickColor();
             break;
         case 'screenshot':
             this._modal(false);
@@ -719,27 +724,60 @@ export default class Smooth extends Extension {
         }, this._keySignals);
     }
 
+    async _pickColor() {
+        const token = this._cancel;
+        const picker = this._picker = new PickPixel(new Shell.Screenshot());
+        try {
+            const color = await picker.pickAsync();
+            if (color && !token.is_cancelled() && userMode()) {
+                const text = '#' + [color.red, color.green, color.blue]
+                    .map(c => c.toString(16).padStart(2, '0')).join('');
+                this._send({type: 'picked', text});
+            }
+        } catch (e) {
+            if (!token.is_cancelled())
+                console.warn('Smooth colour picker cancelled', e);
+        } finally {
+            if (this._picker === picker)
+                this._picker = null;
+        }
+    }
+
     _copy(msg) {
         const cb = St.Clipboard.get_default();
         const type = St.ClipboardType.CLIPBOARD;
+        // Setting the owner emits owner-changed synchronously. The binary
+        // already knows about this item, including whether it is a login code.
+        const set = fn => {
+            this._copying = true;
+            try {
+                fn();
+            } finally {
+                this._copying = false;
+            }
+        };
         if (typeof msg.text === 'string') {
-            cb.set_text(type, msg.text);
+            set(() => cb.set_text(type, msg.text));
         } else if (Array.isArray(msg.files)) {
             const uris = msg.files.filter(f => typeof f === 'string' && f.startsWith('/'))
                 .map(f => Gio.File.new_for_path(f).get_uri());
-            if (uris.length)
-                cb.set_content(type, 'text/uri-list', new GLib.Bytes(new TextEncoder().encode(uris.join('\r\n') + '\r\n')));
+            if (uris.length) {
+                const bytes = new GLib.Bytes(new TextEncoder().encode(uris.join('\r\n') + '\r\n'));
+                set(() => cb.set_content(type, 'text/uri-list', bytes));
+            }
         } else if (typeof msg.png === 'string' && msg.png.startsWith(this._dir + '/') &&
-            !msg.png.includes('/../') && msg.png.endsWith('.png')) {
+            /^clipboard-[0-9a-f-]{36}\.png$/.test(msg.png.slice(this._dir.length + 1))) {
             const token = this._cancel;
             Gio.File.new_for_path(msg.png).load_bytes_async(token, (file, result) => {
-                if (token.is_cancelled() || !userMode())
-                    return;
                 try {
                     const [bytes] = file.load_bytes_finish(result);
-                    cb.set_content(type, 'image/png', bytes);
+                    if (!token.is_cancelled() && userMode())
+                        set(() => global.display.get_selection().set_owner(Meta.SelectionType.SELECTION_CLIPBOARD, Meta.SelectionSourceMemory.new('image/png', bytes)));
                 } catch {
-                    console.warn('Smooth could not load the selected image');
+                    if (!token.is_cancelled())
+                        console.warn('Smooth could not load the selected image');
+                } finally {
+                    file.delete_async(GLib.PRIORITY_DEFAULT, null, null);
                 }
             });
         }
@@ -747,47 +785,64 @@ export default class Smooth extends Extension {
 
     _capture(owner) {
         const formats = owner.get_mimetypes();
-        if (formats.some(m => /secret|password|sensitive|kde-passwordmanager|private/i.test(m)))
+        if (formats.some(m => /secret|password|sensitive|private|application\/x-kde-onlyReplaceEmpty/i.test(m)))
             return;
-        const generation = this._clipSignals;
-        const valid = () => generation === this._clipSignals && userMode() && owner.is_active();
-        const cb = St.Clipboard.get_default();
-        const type = St.ClipboardType.CLIPBOARD;
         const filesType = ['text/uri-list', 'x-special/gnome-copied-files'].find(m => formats.includes(m));
-        if (filesType) {
-            cb.get_content(type, filesType, (_, bytes) => {
-                if (!valid() || !bytes || bytes.get_size() > 262144)
-                    return;
-                const files = new TextDecoder().decode(bytes.get_data()).split(/\r?\n/)
-                    .filter(s => s.startsWith('file:///')).map(s => Gio.File.new_for_uri(s).get_path()).filter(Boolean);
-                if (files.length)
-                    this._send({type: 'clipboard', files});
-            });
-        } else if (formats.includes('image/png')) {
-            cb.get_content(type, 'image/png', (_, bytes) => {
-                if (!valid() || !bytes || !bytes.get_size() || bytes.get_size() > 32 * 1024 * 1024)
-                    return;
-                const file = Gio.File.new_for_path(this._dir + '/clipboard-' + GLib.uuid_string_random() + '.png');
-                file.replace_contents_bytes_async(bytes, null, false, Gio.FileCreateFlags.PRIVATE, this._cancel, (f, result) => {
-                    try {
-                        f.replace_contents_finish(result);
-                        if (generation !== this._clipSignals || !userMode())
-                            f.delete_async(GLib.PRIORITY_DEFAULT, null, null);
-                        else {
-                            const shot = GLib.get_monotonic_time() - (this._shotAt ?? 0) < 1000000;
-                            this._send({type: 'clipboard', png: f.get_path(), shot});
-                        }
-                    } catch {
-                        console.warn('Smooth could not transfer an image');
+        const format = filesType ?? ['image/png', 'text/plain;charset=utf-8', 'text/plain', 'UTF8_STRING']
+            .find(m => formats.includes(m));
+        if (!format)
+            return;
+        const image = format === 'image/png';
+        const limit = image ? 32 * 1024 * 1024 : 262144;
+        const generation = this._clipSignals;
+        const valid = () => generation === this._clipSignals && userMode();
+        const output = Gio.MemoryOutputStream.new_resizable();
+        // One byte over the limit distinguishes a complete item from a
+        // truncated transfer, without allocating an entire untrusted offer.
+        const token = this._readingSelection = new Gio.Cancellable();
+        global.display.get_selection().transfer_async(Meta.SelectionType.SELECTION_CLIPBOARD,
+            format, limit + 1, output, token, (selection, result) => {
+                try {
+                    selection.transfer_finish(result);
+                    if (token.is_cancelled() || !valid() || !owner.is_active())
+                        return;
+                    output.close(null);
+                    const bytes = output.steal_as_bytes();
+                    if (!bytes.get_size() || bytes.get_size() > limit)
+                        return;
+                    if (image) {
+                        const file = Gio.File.new_for_path(this._dir + '/clipboard-' + GLib.uuid_string_random() + '.png');
+                        file.replace_contents_bytes_async(bytes, null, false, Gio.FileCreateFlags.PRIVATE, this._cancel, (f, res) => {
+                            try {
+                                f.replace_contents_finish(res);
+                                if (!valid()) {
+                                    f.delete_async(GLib.PRIORITY_DEFAULT, null, null);
+                                } else {
+                                    const shot = GLib.get_monotonic_time() - (this._shotAt ?? 0) < 1000000;
+                                    this._send({type: 'clipboard', png: f.get_path(), shot});
+                                }
+                            } catch {
+                                console.warn('Smooth could not transfer an image');
+                            }
+                        });
+                        return;
                     }
-                });
+                    const text = new TextDecoder('utf-8', {fatal: true}).decode(bytes.get_data());
+                    if (filesType) {
+                        const files = text.split(/\r?\n/).filter(s => s.startsWith('file:///'))
+                            .map(s => Gio.File.new_for_uri(s).get_path()).filter(Boolean);
+                        if (files.length)
+                            this._send({type: 'clipboard', files});
+                    } else {
+                        this._send({type: 'clipboard', text});
+                    }
+                } catch {
+                    // Sources can disappear, change owners or refuse a transfer.
+                } finally {
+                    if (this._readingSelection === token)
+                        this._readingSelection = null;
+                }
             });
-        } else {
-            cb.get_text(type, (_, text) => {
-                if (valid() && text && text.length <= 262144)
-                    this._send({type: 'clipboard', text});
-            });
-        }
     }
 
     _subscriptions() {
@@ -795,14 +850,17 @@ export default class Smooth extends Extension {
         if (scene?.clipboard && !this._clipSignals) {
             this._clipSignals = [];
             this._listen(global.display.get_selection(), 'owner-changed', (_, type, owner) => {
-                if (type !== Meta.SelectionType.SELECTION_CLIPBOARD || !owner || !userMode())
+                if (type !== Meta.SelectionType.SELECTION_CLIPBOARD)
                     return;
-                this._capture(owner);
+                this._readingSelection?.cancel();
+                if (owner && !this._copying && userMode())
+                    this._capture(owner);
             }, this._clipSignals);
             this._listen(Main.screenshotUI, 'screenshot-taken', () => {
                 this._shotAt = GLib.get_monotonic_time();
             }, this._clipSignals);
         } else if (!scene?.clipboard && this._clipSignals) {
+            this._readingSelection?.cancel();
             this._clear(this._clipSignals);
             this._clipSignals = null;
         }
@@ -843,6 +901,7 @@ export default class Smooth extends Extension {
     }
 
     _restore() {
+        this._picker?._grabHelper.ungrab();
         this._current = null;
         this._ready = this._pressed = this._hover = false;
         this._geometry = this._lastWindows = '';
