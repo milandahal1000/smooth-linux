@@ -44,6 +44,7 @@ pub mod g {
     pub const GLOBE: char = '\u{E774}';
     pub const CALC: char = '\u{E8EF}';
     pub const COPY: char = '\u{E8C8}';
+    #[cfg(windows)]
     pub const PASTE: char = '\u{E77F}';
     pub const CAMERA: char = '\u{E722}';
     pub const MIC: char = '\u{E720}';

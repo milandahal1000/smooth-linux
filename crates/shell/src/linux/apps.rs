@@ -132,7 +132,7 @@ impl Shell {
             "Delete" => t.delete(right),
             "a" if ctrl => t.select_all(),
             "Tab" | "ISO_Left_Tab" => return false,
-            _ if !ctrl && v["alt"] != true => {
+            _ if !ctrl && (switcher || v["alt"] != true) => {
                 let text = string(&v["text"]);
                 if text.is_empty() || text.chars().any(char::is_control) {
                     return true;

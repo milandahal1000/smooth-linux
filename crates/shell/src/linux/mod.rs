@@ -5,6 +5,7 @@ mod bridge;
 mod clips;
 mod feeds;
 mod home;
+mod install;
 mod media;
 mod scene;
 mod system;
@@ -32,8 +33,20 @@ use std::{
 pub fn run(args: &[String]) -> io::Result<()> {
     let arg = args.first().map(String::as_str).unwrap_or("");
     match arg {
+        "--install" => return install::install(),
+        "--uninstall" => return install::uninstall(),
         "--version" => println!("Smooth {}", env!("CARGO_PKG_VERSION")),
-        "-h" | "--help" => println!("smooth [--try | --quit | --restore | --render VIEW OUT.png | --version]"),
+        "-h" | "--help" => println!(
+            "Smooth for GNOME 51 on Wayland
+  smooth                      Run the bar or show settings if already running
+  smooth --try                Preview without replacing the panel or shortcuts
+  smooth --quit               Stop the running copy
+  smooth --restore            Return panel and shortcuts to GNOME
+  smooth --install            Install for this user, including the GNOME extension
+  smooth --uninstall          Remove the installed files and keep user data
+  smooth --render VIEW PNG    Render a view offline (bar, start, home, quick, ...)
+  smooth --version            Print the version"
+        ),
         "--claude-statusline" => return feeds::claude_statusline(),
         "--render" => return crate::render::run(&args[1..]),
         "--quit" | "--restore" => match bridge::control(&bridge::dir()?, &arg[2..]) {
@@ -101,6 +114,7 @@ impl Shell {
             std::fs::DirBuilder::new().recursive(true).mode(0o700).create(path)?;
         }
         let mut st = State::new(Config::load(&config_file()), util::system_look());
+        st.autostart = install::autostart();
         st.user = std::env::var("USER").unwrap_or_default();
         st.accent = rgb(st.look.accent.unwrap_or(0x7aa2f7));
         let gfx = Gfx::new()?;
@@ -152,7 +166,11 @@ impl Shell {
             Theme::Dark => true,
             Theme::Light => false,
         };
-        st.pal = Palette::new(dark, Color::parse(&c.look.accent).unwrap_or(st.accent), if st.look.transparency && c.look.glass != smooth_core::config::Glass::Solid { c.look.tint } else { 1. });
+        let accent = if c.look.accent == "windows" { st.look.accent.map(rgb) } else { Color::parse(&c.look.accent) };
+        st.pal = Palette::new(dark, accent.unwrap_or(st.accent), c.look.tint);
+        if !st.look.transparency || c.look.glass == smooth_core::config::Glass::Solid {
+            st.pal.tint = (st.pal.solid, st.pal.solid);
+        }
         self.gfx.shared.set_family(&c.look.font);
     }
     fn send(&mut self, v: Value) {
@@ -208,7 +226,7 @@ impl Shell {
                         crate::search::sort(&mut self.st.results);
                         changed = true;
                     }
-                    Event::Media(m) => changed |= m.apply(&mut self.st),
+                    Event::Media(m) if self.st.cfg.home.media => changed |= m.apply(&mut self.st),
                     Event::Tray(u) => changed |= u.apply(&mut self.st),
                     Event::System(snapshot) => {
                         let volume = self.st.volume_until;
@@ -216,6 +234,11 @@ impl Shell {
                         if !self.st.cfg.general.media_keys {
                             self.st.volume_until = volume;
                         }
+                    }
+                    Event::Icon(id, file) => {
+                        self.st.cfg.bar.icons.insert(id, file);
+                        self.save();
+                        changed = true;
                     }
                     Event::Control(c) => {
                         if c == "quit" || c == "restore" {
@@ -461,11 +484,11 @@ impl Shell {
                 }
             }
             "Tab" => {
-                let iter = self.targets.iter().enumerate().filter(|(_, t)| t.island.is_none()).map(|(i, _)| i);
+                let mut iter = self.targets.iter().enumerate().filter(|(_, t)| t.island.is_none()).map(|(i, _)| i);
                 self.focus = if v["shift"] == true {
-                    iter.clone().rev().find(|i| Some(*i) < self.focus).or_else(|| iter.last())
+                    iter.clone().rev().find(|i| Some(*i) < self.focus).or_else(|| iter.next_back())
                 } else {
-                    iter.clone().find(|i| Some(*i) > self.focus).or_else(|| iter.into_iter().next())
+                    iter.clone().find(|i| Some(*i) > self.focus).or_else(|| iter.next())
                 };
             }
             "Return" | "space" => {
@@ -515,8 +538,17 @@ impl Shell {
             Act::Open(w) | Act::Toggle(w) => self.open(Some(w)),
             Act::Close => self.open(None),
             Act::Set(f) => {
+                let dark = self.st.pal.dark;
                 f(&mut self.st.cfg);
                 self.save();
+                if self.st.pal.dark != dark {
+                    self.background();
+                }
+                if !self.st.cfg.home.media {
+                    self.st.track = None;
+                    self.st.cover = None;
+                    self.st.players.clear();
+                }
             }
             Act::Quit => self.quit = true,
             Act::Field(f) => {
@@ -529,6 +561,35 @@ impl Shell {
                 }
             }
             Act::TrayCommand(key, id) => tray::choose(&key, id),
+            Act::Autostart(on) if !self.testing => {
+                apps::report(install::set_autostart(on));
+                self.st.autostart = install::autostart();
+            }
+            Act::Submit(f @ (Field::Name | Field::Font)) => {
+                let input = self.st.draft(f).trim().to_string();
+                if f == Field::Name {
+                    self.st.cfg.general.name = input;
+                } else {
+                    self.st.cfg.look.font = input;
+                }
+                self.st.field = None;
+                self.save();
+            }
+            Act::ChooseIcon(id) if !self.testing => {
+                let tx = self.tx.clone();
+                self.open(None);
+                std::thread::spawn(move || {
+                    let result = std::process::Command::new("zenity").args(["--file-selection", "--file-filter=*.png *.jpeg *.jpg *.webp *.bmp *.ico"]).output();
+                    if let Ok(out) = result {
+                        let path = String::from_utf8_lossy(&out.stdout).trim_end().to_owned();
+                        if out.status.success() && std::path::Path::new(&path).is_absolute() && os::image::load(&path, 96).is_ok() {
+                            let _ = tx.send(Event::Icon(id, path));
+                        }
+                    } else {
+                        eprintln!("Install zenity to select icons.");
+                    }
+                });
+            }
             Act::Mixer => self.st.mixer ^= true,
             _ if !self.testing && system::action(&a, &self.st, 0.) => {
                 if matches!(a, Act::Session(_) | Act::Connect(..)) {

@@ -28,6 +28,10 @@ pub struct Icon {
 }
 
 impl Icon {
+    /// Construct a display-only icon without native message routing.
+    pub fn sample(pin_key: &str, tip: &str, image: std::sync::Arc<Pixels>) -> Self {
+        Self { pin_key: pin_key.into(), tip: tip.into(), image: Some(image), ..Default::default() }
+    }
     pub fn available(&self) -> bool {
         !self.hidden && !self.of_windows() && self.image.is_some()
     }

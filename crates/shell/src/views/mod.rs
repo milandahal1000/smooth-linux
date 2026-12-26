@@ -16,6 +16,7 @@ use crate::ui::{Ctx, Ui};
 use smooth_compose::painter::Shared;
 
 /// Parts of the state. A view is painted again only when one of its parts changed.
+#[cfg(windows)]
 pub mod topic {
     pub const CLOCK: u32 = 1;
     pub const MEDIA: u32 = 1 << 1;
@@ -69,6 +70,7 @@ pub fn title(st: &State, w: &What) -> String {
     }
 }
 
+#[cfg(windows)]
 pub fn topics(w: &What) -> u32 {
     use smooth_core::config::Island as I;
     use topic::*;
@@ -103,6 +105,7 @@ pub fn topics(w: &What) -> u32 {
 
 /// What a surface is, in two parts: the panel around the list, and the list in it. The month
 /// in Home is in neither: opening it only makes the panel taller, painted in place.
+#[cfg(any(windows, test))]
 pub struct Key {
     shell: String,
     content: String,
@@ -110,6 +113,7 @@ pub struct Key {
 
 /// How much of a surface a change replaces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg(any(windows, test))]
 pub enum Change {
     /// The same list: paint in place.
     InPlace,
@@ -119,6 +123,7 @@ pub enum Change {
     Page,
 }
 
+#[cfg(any(windows, test))]
 pub fn change(old: &Key, new: &Key) -> Change {
     if old.shell != new.shell {
         Change::Page
@@ -129,6 +134,7 @@ pub fn change(old: &Key, new: &Key) -> Change {
     }
 }
 
+#[cfg(any(windows, test))]
 pub fn key(st: &State, w: &What) -> Key {
     use smooth_core::config::Island as I;
     let (shell, content) = match w {
@@ -175,6 +181,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
 }
 
 /// Whether one simply takes the place of the other, as colours under a moving pointer do.
+#[cfg(windows)]
 pub fn flows(a: &What, b: &What) -> bool {
     matches!((a, b), (What::Tip(a), What::Tip(b)) if swatch(a).is_some() && swatch(b).is_some())
 }

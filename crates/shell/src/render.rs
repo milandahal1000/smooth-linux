@@ -182,10 +182,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 let Some(p) = crate::icons::load(id) else { continue };
                 let i = st.tray.len();
                 st.icons.borrow_mut().insert(format!("tray:{i}"), Some(Bitmap::new(p.w, p.h, p.bgra.clone())));
-                let mut icon = os::tray::Icon::default();
-                icon.tip = label.into();
-                icon.pin_key = id.into();
-                icon.image = Some(Arc::new(p));
+                let icon = os::tray::Icon::sample(id, label, Arc::new(p));
                 st.tray.push(icon);
                 if matches!(i, 0 | 2 | 3) {
                     st.cfg.bar.toggle_tray_pin(id);
@@ -294,6 +291,9 @@ fn copy(st: &mut State) {
         200,
         None,
     );
+    #[cfg(target_os = "linux")]
+    put(StashKind::Files(vec!["/home/ada/Documents/Trip notes.md".into(), "/home/ada/Documents/Packing list.txt".into()]), 120, None);
+    #[cfg(windows)]
     put(StashKind::Files(vec![r"C:\Windows\notepad.exe".into(), r"C:\Windows\win.ini".into()]), 120, None);
     put(StashKind::Text("https://www.rust-lang.org/learn".into()), 50, None);
     if let Some(i) = st.stash.items.iter().find(|i| i.shot()) {
@@ -698,6 +698,9 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     st.code = Some(Code { digits: "482913".into(), from: "Messages".into(), copied: false, until: Instant::now() + Duration::from_secs(60) });
     for (t, k) in [
         (500, StashKind::Text("https://www.rust-lang.org/learn".into())),
+        #[cfg(target_os = "linux")]
+        (90, StashKind::Files(vec!["/home/ada/Documents/Trip notes.md".into(), "/home/ada/Documents/Packing list.txt".into()])),
+        #[cfg(windows)]
         (90, StashKind::Files(vec![r"C:\Windows\notepad.exe".into(), "b".into()])),
         (40, StashKind::Text("Meet at the north entrance, 13:00".into())),
         (5, StashKind::Code { code: "482913".into(), from: "Messages".into() }),

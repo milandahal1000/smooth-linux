@@ -73,6 +73,7 @@ impl Drop for Server {
     }
 }
 pub enum Event {
+    Icon(String, String),
     Media(Box<super::media::Snapshot>),
     Tray(super::tray::Update),
     System(Box<super::system::Snapshot>),

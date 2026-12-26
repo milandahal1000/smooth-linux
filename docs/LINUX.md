@@ -14,5 +14,5 @@ From the repository root use `linux/cargo test --workspace --locked` or `linux/c
 - [x] Home, media, calendar, timers, widgets and notifications
 - [x] Clipboard, stash, images, files and screenshots
 - [x] Panel and shortcut replacement, recovery and conflict handling
-- [ ] User installation, configuration, languages and accessibility
+- [x] User installation, configuration, languages and accessibility
 - [ ] Isolated integration tests and release packaging

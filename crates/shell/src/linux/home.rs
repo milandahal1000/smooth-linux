@@ -30,7 +30,7 @@ impl Shell {
         s.wallpapers = os::wallpaper::choices(72);
         self.background();
     }
-    fn background(&mut self) {
+    pub(super) fn background(&mut self) {
         if let Some(path) = os::wallpaper::current(self.st.pal.dark) {
             if let Ok(p) = os::image::load(&path.to_string_lossy(), 384) {
                 if let Some(c) = smooth_core::color::accent(&p.rgba()) {

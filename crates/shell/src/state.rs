@@ -148,6 +148,7 @@ pub enum Act {
     App(String),
     Windows(String),
     Launch(String),
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     Admin(String),
     NewWindow(String),
     Pin(String),
@@ -159,6 +160,7 @@ pub enum Act {
     ResetIcon(String),
     CloseApp(String),
     EndTask(String),
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     EndProcess(u32),
     Window(isize),
     CloseWindow(isize),
@@ -195,6 +197,7 @@ pub enum Act {
     Session(Session),
     Wifi(bool),
     Bluetooth(bool),
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     Connect(String, bool),
     Disconnect,
     Output(String),
@@ -202,6 +205,7 @@ pub enum Act {
     Mute,
     MuteApp(String, bool),
     Mode(os::power::Mode),
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     Plan(u128),
     Tray(usize),
     TrayMenu(usize),
@@ -221,6 +225,7 @@ pub enum Act {
     Update,
     ColorPicker,
     Quit,
+    #[cfg(windows)]
     RestartExplorer,
 }
 
@@ -270,6 +275,7 @@ pub enum To {
     Sender,
     /// A thread of T3 Code.
     Thread(String),
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     Update,
 }
 
@@ -286,9 +292,11 @@ pub struct Update {
 pub enum Stage {
     #[default]
     Rest,
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     Looking,
     Fetching(f32),
     /// In place; this copy is about to end.
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     Ready,
     Failed(String),
 }
@@ -355,6 +363,7 @@ pub struct State {
     pub order: Vec<String>,
     pub taskbar_pins: Vec<String>,
     /// The same pins as Windows keeps them.
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     pub shortcuts: Vec<smooth_core::tasks::Shortcut>,
     pub icons: RefCell<HashMap<String, Option<Rc<Bitmap>>>>,
     pub wanted: RefCell<HashSet<String>>,
@@ -362,6 +371,7 @@ pub struct State {
     pub track: Option<os::media::Track>,
     pub players: Vec<os::media::Player>,
     pub cover: Option<(Arc<Pixels>, Rc<Bitmap>, Option<Color>)>,
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     pub levels: [f32; os::audio::BANDS],
     pub sound: os::audio::Sound,
     pub mixer: bool,
