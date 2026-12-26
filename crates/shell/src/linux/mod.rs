@@ -299,7 +299,16 @@ impl Shell {
             "notification" if !self.testing => self.notification(v),
             "dismissed" => self.dismiss_note(v["id"].as_u64().unwrap_or_default() as u32),
             "windows" => self.windows(&v["windows"]),
-            "shortcut" => self.shortcut(string(&v["key"]), v["shift"] == true),
+            "shortcut" => {
+                if let Some(index) = v["monitor"].as_u64().filter(|i| (*i as usize) < self.monitors.len()) {
+                    self.st.monitor = if self.st.cfg.bar.all_screens { index as isize } else { self.st.main };
+                }
+                self.shortcut(string(&v["key"]), v["shift"] == true)
+            }
+            "conflict" => {
+                eprintln!("Smooth is running alongside Dash to Panel. Disable Dash to Panel before switching to panel replacement.");
+                return false;
+            }
             "dismiss" => self.open(None),
             "pointer" => return self.pointer_event(v),
             "key" => {

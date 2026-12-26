@@ -13,6 +13,6 @@ From the repository root use `linux/cargo test --workspace --locked` or `linux/c
 - [x] System status, quick settings, audio, networking and tray
 - [x] Home, media, calendar, timers, widgets and notifications
 - [x] Clipboard, stash, images, files and screenshots
-- [ ] Panel and shortcut replacement, recovery and conflict handling
+- [x] Panel and shortcut replacement, recovery and conflict handling
 - [ ] User installation, configuration, languages and accessibility
 - [ ] Isolated integration tests and release packaging

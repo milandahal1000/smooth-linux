@@ -392,8 +392,13 @@ impl CameraGraph {
             let name = || ["application.process.binary", "application.name", "node.description"].into_iter().find_map(|k| p[k].as_str()).unwrap_or_default().to_string();
             match e["type"].as_str() {
                 Some("PipeWire:Interface:Node") if p.is_object() => {
-                    let camera =
-                        p["media.class"] == "Video/Source" && (matches!(p["device.api"].as_str(), Some("v4l2" | "libcamera")) || p["api.v4l2.path"].is_string() || p["api.libcamera.path"].is_string());
+                    let node = p["node.name"].as_str().unwrap_or_default();
+                    let camera = p["media.class"] == "Video/Source"
+                        && (matches!(p["device.api"].as_str(), Some("v4l2" | "libcamera"))
+                            || p["api.v4l2.path"].is_string()
+                            || p["api.libcamera.path"].is_string()
+                            || node.starts_with("v4l2_input.")
+                            || node.starts_with("libcamera_input."));
                     self.nodes.insert(id, (camera, name(), p["client.id"].as_u64()));
                 }
                 Some("PipeWire:Interface:Client") if p.is_object() => {
@@ -428,6 +433,9 @@ impl CameraGraph {
     }
 }
 fn camera_users() -> Vec<String> {
+    if std::env::var_os("SMOOTH_TEST").is_some() {
+        return vec![];
+    }
     static CACHE: Mutex<(Vec<String>, Option<Instant>, bool)> = Mutex::new((Vec::new(), None, false));
     let Ok(mut cache) = CACHE.lock() else { return vec![] };
     if !cache.2 && cache.1.is_none_or(|when| when.elapsed() >= Duration::from_secs(60)) {

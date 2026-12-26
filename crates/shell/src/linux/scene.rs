@@ -154,8 +154,20 @@ impl Shell {
             },
             reduced: !self.st.look.animations,
         };
+        let active = !self.trial && !self.testing;
+        let mut shortcuts = vec![];
+        if active && cfg.general.win_key {
+            shortcuts.extend(["start", "quick", "apps", "tray"]);
+        }
+        if active && cfg.general.alt_tab {
+            shortcuts.push("switcher");
+        }
+        if active && cfg.general.clips_key {
+            shortcuts.push("clips");
+        }
+        let reserve = if cfg.bar.reserve_space && cfg.bar.hide == Hide::Never { (layout::STRIP * factor).ceil() } else { 0. };
         Ok(json!({"type":"scene","layers":layers,"keyboard":self.panel.is_some()&&!self.testing,
-    "clipboard":!self.testing&&cfg.feeds.clipboard,"notifications":!self.testing&&(cfg.home.notifications||cfg.alerts.in_pill||cfg.alerts.codes),"replace":false,"shortcuts":[],"reserve":0,"edge":if edge==Edge::Bottom{"bottom"}else{"top"},
+    "clipboard":!self.testing&&cfg.feeds.clipboard,"notifications":!self.testing&&(cfg.home.notifications||cfg.alerts.in_pill||cfg.alerts.codes),"replace":active&&cfg.general.replace_taskbar,"shortcuts":shortcuts,"reserve":reserve,"games":cfg.games.step_aside,"edge":if edge==Edge::Bottom{"bottom"}else{"top"},
     "hide":match cfg.bar.hide{Hide::Never=>"never",Hide::Covered=>"covered",Hide::Always=>"always"},
     "duration":motion.content_in().as_millis(),"animations":self.st.look.animations,"magnify":cfg.bar.magnify}))
     }

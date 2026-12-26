@@ -49,6 +49,7 @@ impl Shell {
     pub(super) fn shortcut(&mut self, key: &str, shift: bool) {
         match key {
             "start" => self.act(Act::Toggle(What::Start)),
+            "tray" => self.open(Some(What::Quick(Quick::Tray))),
             "quick" => self.act(Act::Toggle(What::Quick(Quick::Main))),
             "clips" => self.act(Act::Toggle(What::Clips)),
             "switcher" => {

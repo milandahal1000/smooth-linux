@@ -41,6 +41,11 @@ export default class Smooth extends Extension {
         GLib.mkdir_with_parents(this._dir, 0o700);
         this._watch = Gio.File.new_for_path(this._dir).monitor_directory(Gio.FileMonitorFlags.NONE, null);
         this._watch.connect('changed', (_, file, _other, event) => {
+            if (file.get_path() === this._dir + '/restore' && event === Gio.FileMonitorEvent.CREATED) {
+                this._retried = true;
+                this._disconnect();
+                return;
+            }
             if (file.get_path() === this._socket && event === Gio.FileMonitorEvent.CREATED)
                 this._connect();
         });
@@ -66,7 +71,8 @@ export default class Smooth extends Extension {
     }
 
     _connect() {
-        if (!this._alive || this._cancel || !userMode())
+        if (!this._alive || this._cancel || !userMode() ||
+            GLib.file_test(this._dir + '/restore', GLib.FileTest.EXISTS))
             return;
         const token = this._cancel = new Gio.Cancellable();
         const client = new Gio.SocketClient();
@@ -82,6 +88,10 @@ export default class Smooth extends Extension {
                 this._writer = socket.get_output_stream();
                 this._queue = [];
                 this._writing = false;
+                this._listen(Main.extensionManager, 'extension-state-changed', (_, ext) => {
+                    if (ext.uuid === 'dash-to-panel@jderose9.github.com')
+                        this._apply();
+                });
                 this._listen(layout(), 'monitors-changed', () => this._hello());
                 this._listen(global.display, 'in-fullscreen-changed', () => this._hello());
                 for (const name of ['notify::focus-window', 'window-created', 'restacked'])
@@ -460,8 +470,12 @@ export default class Smooth extends Extension {
             return;
         const scene = this._current;
         const conflict = Main.extensionManager.lookup('dash-to-panel@jderose9.github.com')?.enabled;
+        if (conflict && scene.replace && !this._conflict)
+            this._send({type: 'conflict'});
+        this._conflict = conflict;
         const replace = scene.replace && !conflict;
-        this._keys(conflict ? [] : scene.shortcuts ?? []);
+        const full = scene.games && layout().monitors[global.display.get_current_monitor()]?.inFullscreen;
+        this._keys(conflict || full ? [] : scene.shortcuts ?? []);
         this._panel(replace);
         const reserve = replace && (!scene.hide || scene.hide === 'never') ? scene.reserve : 0;
         const active = [...new Set(scene.layers.map(l => l.monitor ?? layout().primaryIndex))];
@@ -878,8 +892,10 @@ export default class Smooth extends Extension {
                 }, signals);
                 this._listen(source, 'notification-removed', (_s, note) => {
                     for (const [id, n] of this._notes) {
-                        if (n === note)
+                        if (n === note) {
                             this._notes.delete(id);
+                            this._send({type: 'dismissed', id});
+                        }
                     }
                 }, signals);
             };

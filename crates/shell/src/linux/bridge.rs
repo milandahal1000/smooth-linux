@@ -23,6 +23,13 @@ pub fn dir() -> io::Result<PathBuf> {
     Ok(path)
 }
 pub fn control(path: &Path, command: &str) -> io::Result<()> {
+    // GNOME watches this directory independently of our event loop. Even a
+    // stopped or wedged process must be unable to keep ownership of the panel.
+    if command == "restore" {
+        let marker = path.join("restore");
+        let _ = fs::remove_file(&marker);
+        File::create_new(marker)?;
+    }
     let mut s = UnixStream::connect(path.join("control.sock"))?;
     writeln!(s, "{}", json!({"type":"control","command":command}))
 }
@@ -35,6 +42,7 @@ impl Server {
     pub fn bind(dir: &Path) -> io::Result<Self> {
         let lock = File::options().create(true).write(true).truncate(false).open(dir.join("instance"))?;
         lock.try_lock().map_err(|_| io::Error::new(io::ErrorKind::AddrInUse, "Smooth is running"))?;
+        let _ = fs::remove_file(dir.join("restore"));
         let socket = dir.join("control.sock");
         if socket.exists() {
             fs::remove_file(&socket)?;

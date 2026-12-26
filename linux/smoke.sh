@@ -32,3 +32,9 @@ if ! timeout 40 dbus-run-session bash -eu -c '
     exit 1
 fi
 grep SMOOTH_OK "$d/run.log"
+export SMOOTH_TEST_BINARY="$exe"
+if ! timeout 40 dbus-run-session gnome-shell-test-tool --headless --extension "$d/ext.zip" "$PWD/linux/recovery.js" >"$d/recovery.log" 2>&1 || ! grep -q SMOOTH_OK "$d/recovery.log"; then
+    tail -70 "$d/recovery.log" >&2
+    exit 1
+fi
+grep SMOOTH_OK "$d/recovery.log"
