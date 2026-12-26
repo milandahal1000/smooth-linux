@@ -135,17 +135,7 @@ pub fn short_path(p: &std::path::Path) -> String {
     }
 }
 
-/// Choices the user made in Windows that the shell follows.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SystemLook {
-    pub dark: bool,
-    pub transparency: bool,
-    pub animations: bool,
-    pub h24: bool,
-    pub polish: bool,
-    /// The accent colour of Windows as `0xrrggbb`. Programs with moving wallpapers can keep it in step with the picture.
-    pub accent: Option<u32>,
-}
+pub use crate::records::util::*;
 pub fn system_look() -> SystemLook {
     const P: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
     unsafe {

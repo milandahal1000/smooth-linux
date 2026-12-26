@@ -3,12 +3,7 @@ use windows::core::*;
 use windows::Storage::Search::*;
 use windows::Storage::*;
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Hit {
-    pub name: String,
-    pub path: String,
-    pub folder: bool,
-}
+pub use crate::records::files::*;
 
 /// Files and folders under the user's profile whose name contains every word of `query`.
 pub fn search(query: &str, max: usize) -> Result<Vec<Hit>> {

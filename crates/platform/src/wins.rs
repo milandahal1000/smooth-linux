@@ -21,17 +21,7 @@ use windows::Win32::UI::Shell::PropertiesSystem::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Win {
-    pub hwnd: isize,
-    pub title: String,
-    /// The app's own id if it has one.
-    pub aumid: String,
-    pub exe: String,
-    pub pid: u32,
-    pub minimized: bool,
-    pub monitor: isize,
-}
+pub use crate::records::wins::*;
 
 #[derive(Clone)]
 struct Owner {

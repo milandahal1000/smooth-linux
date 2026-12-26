@@ -5,12 +5,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::Threading::*;
 
-#[derive(Clone, Debug, PartialEq, Default)]
-pub struct InUse {
-    /// Program paths or app ids.
-    pub microphone: Vec<String>,
-    pub camera: Vec<String>,
-}
+pub use crate::records::privacy::*;
 const STORE: &str = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore";
 
 fn children(path: &str) -> Vec<String> {

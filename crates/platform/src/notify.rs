@@ -1,7 +1,7 @@
 //! Notifications that other apps show.
 use crate::sqlite::Db;
 use crate::Post;
-use smooth_core::toast::{face, lines, link, Face};
+use smooth_core::toast::{face, lines, link};
 use std::collections::HashSet;
 use std::ffi::CStr;
 use std::path::Path;
@@ -11,19 +11,7 @@ use windows::core::*;
 use windows::UI::Notifications::Management::*;
 use windows::UI::Notifications::*;
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Note {
-    pub id: u32,
-    pub app: String,
-    pub aumid: String,
-    pub title: String,
-    pub body: String,
-    /// Seconds since 1970, UTC.
-    pub at: i64,
-    pub face: Option<Face>,
-    /// Where a click leads, when the notification says so itself.
-    pub link: Option<String>,
-}
+pub use crate::records::notify::*;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     /// Windows does not let us read them.

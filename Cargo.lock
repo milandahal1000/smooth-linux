@@ -425,7 +425,6 @@ name = "smooth-compose"
 version = "0.5.0"
 dependencies = [
  "cairo-rs",
- "gdk-pixbuf",
  "pango",
  "pangocairo",
  "smooth-motion",
@@ -457,8 +456,6 @@ dependencies = [
  "gdk-pixbuf",
  "gio",
  "glib",
- "serde",
- "serde_json",
  "smooth-core",
  "windows",
  "windows-collections",
@@ -476,8 +473,6 @@ dependencies = [
 name = "smooth-shell"
 version = "0.5.0"
 dependencies = [
- "cairo-rs",
- "gdk-pixbuf",
  "gio",
  "glib",
  "serde",

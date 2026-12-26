@@ -11,32 +11,7 @@ use windows::Win32::System::SystemInformation::*;
 use windows::Win32::System::Threading::*;
 use windows::Win32::System::IO::DeviceIoControl;
 
-#[derive(Clone, Debug, PartialEq, Default)]
-pub struct Disk {
-    pub letter: char,
-    pub label: String,
-    pub free: u64,
-    pub total: u64,
-    /// How much of the time the drive it is on was at work, 0–1.
-    pub busy: f32,
-}
-#[derive(Clone, Debug, PartialEq, Default)]
-pub struct Stats {
-    /// 0–1.
-    pub cpu: f32,
-    pub mem_used: u64,
-    pub mem_total: u64,
-    pub disks: Vec<Disk>,
-    /// Bytes per second.
-    pub down: f64,
-    pub up: f64,
-}
-#[derive(Clone, Debug, PartialEq)]
-pub struct Process {
-    pub exe: String,
-    pub cpu: f32,
-    pub memory: u64,
-}
+pub use crate::records::stats::*;
 
 #[derive(Default)]
 pub struct Sampler {

@@ -10,41 +10,7 @@ use windows::Networking::Connectivity::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::NetworkManagement::WiFi::*;
 
-#[derive(Clone, Debug, PartialEq, Default)]
-pub struct Wifi {
-    pub ssid: String,
-    /// 0–100.
-    pub signal: u32,
-    pub secure: bool,
-    pub known: bool,
-    pub connected: bool,
-    /// What Windows calls it; not always the name of the network.
-    pub profile: String,
-}
-#[derive(Clone, Debug, PartialEq, Default)]
-pub struct Bluetooth {
-    pub name: String,
-    pub connected: bool,
-    pub battery: Option<u8>,
-}
-#[derive(Clone, Debug, PartialEq, Default)]
-pub struct Net {
-    pub online: bool,
-    /// Name of the connection; the network's name on Wi-Fi.
-    pub name: String,
-    pub wireless: bool,
-    /// 0–4.
-    pub bars: u8,
-    /// `None`: this computer has no such radio.
-    pub wifi: Option<bool>,
-    pub bluetooth: Option<bool>,
-    pub networks: Vec<Wifi>,
-    /// Windows wants the location permission before it lists networks.
-    pub blocked: bool,
-    /// The network that could not be joined last time.
-    pub failed: Option<String>,
-    pub devices: Vec<Bluetooth>,
-}
+pub use crate::records::net::*;
 #[derive(Clone, Debug)]
 pub enum Cmd {
     Refresh,

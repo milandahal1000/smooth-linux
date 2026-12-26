@@ -23,3 +23,8 @@ pub use glass::{Backdrop, Glass, GlassStyle, Shape};
 pub use painter::{Align, Bitmap, Painter, TextStyle};
 #[cfg(windows)]
 pub use thumbs::Thumbs;
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::*;

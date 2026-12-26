@@ -9,14 +9,13 @@ license = "MIT OR Apache-2.0"
 
 [dependencies]
 smooth-shapes.workspace = true
-smooth-motion.workspace = true
 [target.'cfg(windows)'.dependencies]
+smooth-motion.workspace = true
 windows.workspace = true
 windows-core.workspace = true
 windows-numerics.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 cairo-rs = { version = "0.21", features = ["png"] }
-gdk-pixbuf = "0.21"
 pango = "0.21"
 pangocairo = "0.21"

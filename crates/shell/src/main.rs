@@ -9,7 +9,6 @@ mod clips;
 mod drop;
 #[cfg(windows)]
 mod guard;
-#[cfg(windows)]
 mod icons;
 #[cfg(windows)]
 mod input;
@@ -17,29 +16,23 @@ mod input;
 mod install;
 #[cfg(windows)]
 mod jobs;
-#[cfg(windows)]
 mod layout;
 #[cfg(windows)]
 mod overlay;
 #[cfg(windows)]
 mod pick;
-#[cfg(windows)]
 mod render;
-#[cfg(windows)]
 mod search;
-#[cfg(windows)]
 mod state;
 #[cfg(windows)]
 mod surface;
 #[cfg(windows)]
 mod take;
-#[cfg(windows)]
 mod ui;
 #[cfg(windows)]
 mod uia;
 #[cfg(windows)]
 mod update;
-#[cfg(windows)]
 mod views;
 #[cfg(windows)]
 mod win;
@@ -155,6 +148,21 @@ fn run(trial: bool) {
 }
 
 #[cfg(target_os = "linux")]
-fn main() {
+mod jobs {
+    pub const BIG: u32 = 720;
+    #[derive(Default)]
+    pub struct Found {
+        pub t3: Option<usize>,
+        pub own: Vec<usize>,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn main() -> std::io::Result<()> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--render") {
+        return render::run(&args[1..]);
+    }
     println!("Smooth {}", env!("CARGO_PKG_VERSION"));
+    Ok(())
 }

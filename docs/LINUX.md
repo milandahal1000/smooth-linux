@@ -7,7 +7,7 @@ From the repository root use `linux/cargo test --workspace --locked` or `linux/c
 ## Parity checklist
 
 - [x] Portable logic, geometry, spring engine and tests
-- [ ] Native painting and offline view rendering
+- [x] Native painting and offline view rendering
 - [ ] GNOME 51 shell adapter, monitor layout and floating islands
 - [ ] Apps, search, pinned tasks, live windows and switcher
 - [ ] System status, quick settings, audio, networking and tray

@@ -21,18 +21,25 @@ use smooth_core::usage::{Plan, Window};
 use smooth_core::{rect, Rect};
 use smooth_platform as os;
 use smooth_platform::image::Pixels;
+#[cfg(target_os = "linux")]
+use std::io::Result;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+#[cfg(windows)]
 use windows::core::Result;
+#[cfg(windows)]
 use windows::Win32::System::WinRT::*;
 
 /// `what out.png [light] [pl] [scale=1.5] [wall=picture.jpg] [accent=#rrggbb]`; with an accent the
 /// picture is used as it is, so that several views can be put back into one scene.
 pub fn run(args: &[String]) -> Result<()> {
-    unsafe {
+    #[cfg(windows)]
+    let _queue = unsafe {
         RoInitialize(RO_INIT_SINGLETHREADED)?;
-        let _queue = CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?;
+        CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?
+    };
+    {
         let has = |f: &str| args.iter().any(|a| a == f);
         let val = |f: &str| args.iter().find_map(|a| a.strip_prefix(f)?.strip_prefix('='));
         smooth_core::i18n::set_polish(has("pl"));
@@ -144,7 +151,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "switcher" => What::Switcher,
         "windows" => What::Windows("Notes".into()),
         "media-preview" | "media-paused" => {
-            let id = "MSEdge";
+            let id = if cfg!(windows) { "MSEdge" } else { "org.mozilla.firefox.desktop" };
             st.players.push(os::media::Player { key: 1, app: id.into(), playing: name == "media-preview", can_play_pause: true, can_prev: true, can_next: true });
             st.owner.insert(401, id.into());
             st.wins.push(os::wins::Win { hwnd: 401, title: "Northern Lights – The Quiet Hours".into(), aumid: id.into(), exe: String::new(), pid: 1, minimized: true, monitor: 1 });
@@ -153,14 +160,25 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "carried" => What::Carried(61),
         "quick" => What::Quick(Quick::Main),
         "tray-quick" | "tray-pins" | "tray-bar" => {
-            for (id, label) in [
+            #[cfg(windows)]
+            let sample = [
                 ("Microsoft.Windows.Explorer", "Explorer"),
                 (r"C:\Windows\System32\notepad.exe", "Notepad"),
                 (r"C:\Windows\System32\Taskmgr.exe", "Task Manager"),
                 ("MSEdge", "Microsoft Edge"),
                 (r"C:\Windows\System32\SnippingTool.exe", "Snipping Tool"),
                 (r"C:\Windows\System32\mstsc.exe", "Remote Desktop"),
-            ] {
+            ];
+            #[cfg(target_os = "linux")]
+            let sample = [
+                ("org.gnome.Nautilus.desktop", "Files"),
+                ("org.gnome.TextEditor.desktop", "Text Editor"),
+                ("org.gnome.SystemMonitor.desktop", "System Monitor"),
+                ("org.mozilla.firefox.desktop", "Firefox"),
+                ("org.gnome.Settings.desktop", "Settings"),
+                ("org.gnome.Loupe.desktop", "Image Viewer"),
+            ];
+            for (id, label) in sample {
                 let Some(p) = crate::icons::load(id) else { continue };
                 let i = st.tray.len();
                 st.icons.borrow_mut().insert(format!("tray:{i}"), Some(Bitmap::new(p.w, p.h, p.bgra.clone())));
@@ -241,6 +259,7 @@ fn copy(st: &mut State) {
         st.stash.push(k, utc - ago, p);
     };
     let mut at = 86400 * 3;
+    #[cfg(windows)]
     for (i, name) in [
         "Screen\\img105",
         "Wallpaper\\ThemeB\\img25",
@@ -258,6 +277,14 @@ fn copy(st: &mut State) {
         if let Ok(Pixels { w, h, .. }) = os::image::load(&path, 4096) {
             let bytes = std::fs::metadata(&path).map_or(0, |m| m.len());
             put(StashKind::Image(path), at, Some(Picture { w, h, bytes, shot: i % 2 == 1 }));
+            at /= 3;
+        }
+    }
+    #[cfg(target_os = "linux")]
+    for (i, path) in st.wallpapers.iter().enumerate().take(8) {
+        if let Ok(Pixels { w, h, .. }) = os::image::load(path, 4096) {
+            let bytes = std::fs::metadata(path).map_or(0, |m| m.len());
+            put(StashKind::Image(path.clone()), at, Some(Picture { w, h, bytes, shot: i % 2 == 0 }));
             at /= 3;
         }
     }
@@ -396,6 +423,12 @@ fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32) {
 
 /// One view the way the compositor would show it.
 pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
+    view_scroll(p, st, ctx, w, r, 0.0)
+}
+
+/// Render the panel in one pass. The list has its own coordinate origin, so
+/// translate and clip its hit targets along with the visible rows.
+pub fn view_scroll(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect, scroll: f32) -> Out {
     let mut out = Out::default();
     p.inner(r, |p| {
         let mut ui = Ui::new(p, st, ctx);
@@ -424,7 +457,8 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
         }
         if let Some((r, h)) = out.body {
             p.clip(r);
-            p.inner(rect(r.x, r.y, r.w, h), |p| {
+            let y = r.y - scroll.clamp(0., (h - r.h).max(0.));
+            p.inner(rect(r.x, y, r.w, h), |p| {
                 let mut ui = Ui::new(p, st, ctx);
                 views::body(&mut ui, w);
                 let o = ui.out;
@@ -434,6 +468,18 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
                 if let Some(c) = o.caret {
                     p.fill(c, 0.8, st.pal.accent);
                 }
+                let visible = |a: Rect| {
+                    let q = a.offset(r.x, y);
+                    let (x, y) = (q.x.max(r.x), q.y.max(r.y));
+                    let (w, h) = (q.right().min(r.right()) - x, q.bottom().min(r.bottom()) - y);
+                    (w > 0. && h > 0.).then_some(rect(x, y, w, h))
+                };
+                out.spots.extend(o.spots.into_iter().filter_map(|mut s| {
+                    s.r = visible(s.r)?;
+                    Some(s)
+                }));
+                out.edits.extend(o.edits.into_iter().filter_map(|(f, a, size)| Some((f, visible(a)?, size))));
+                out.thumbs.extend(o.thumbs.into_iter().filter_map(|(id, a)| Some((id, visible(a)?))));
             });
             p.unclip();
         }
@@ -496,6 +542,10 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         st.accent = a;
         st.cfg.bar.order.retain(|i| *i != Island::Wallpaper);
     }
+    #[cfg(target_os = "linux")]
+    if picture.is_none() {
+        st.cfg.bar.order.retain(|i| *i != Island::Wallpaper);
+    }
     if let Some(mut p) = picture {
         match accent {
             Some(a) => {
@@ -511,7 +561,8 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     }
     st.pal = Palette::new(dark, st.accent, st.cfg.look.tint);
     let app = |id: &str, name: &str, t: &str| os::apps::App { id: id.into(), name: name.into(), target: t.into(), ..Default::default() };
-    st.apps = vec![
+    #[cfg(windows)]
+    let apps = vec![
         app("Microsoft.Windows.Explorer", "Explorer", ""),
         app("Microsoft.WindowsNotepad_8wekyb3d8bbwe!App", "Notepad", ""),
         app("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", "Calculator", ""),
@@ -521,6 +572,18 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         app("Notes", "Notes", ""),
         app("windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel", "Settings", ""),
     ];
+    #[cfg(target_os = "linux")]
+    let apps = vec![
+        app("org.gnome.Nautilus.desktop", "Files", ""),
+        app("org.gnome.TextEditor.desktop", "Text Editor", ""),
+        app("org.gnome.Calculator.desktop", "Calculator", ""),
+        app("org.gnome.Loupe.desktop", "Image Viewer", ""),
+        app("org.gnome.Ptyxis.desktop", "Terminal", ""),
+        app("org.mozilla.firefox.desktop", "Firefox", ""),
+        app("Notes", "Notes", ""),
+        app("org.gnome.Settings.desktop", "Settings", ""),
+    ];
+    st.apps = apps;
     let notes = &mut st.apps[6];
     (notes.target, notes.remove) = (r"C:\Program Files\Notes\notes.exe".into(), Remove::Entry(Entry { name: "Notes".into(), ..Default::default() }));
     let ids: Vec<String> = st.apps.iter().map(|a| a.id.clone()).collect();
@@ -560,7 +623,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     let tint = smooth_core::color::accent(&cover.rgba());
     st.cover = Some((cover.clone(), Bitmap::new(96, 96, cover.bgra.clone()), tint));
     st.track = Some(os::media::Track {
-        app: "MSEdge".into(),
+        app: ids[5].clone(),
         title: "Northern Lights".into(),
         artist: "The Quiet Hours".into(),
         cover: Some(cover),
@@ -622,8 +685,8 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         link: None,
     };
     st.notes = vec![
-        note(1, "Mail", "MSEdge", "Olek Kowal", "Are we still on for tomorrow? I can bring the prints.", 240),
-        note(2, "Calendar", "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App", "Design review", "Starts in 15 minutes in the small room", 3000),
+        note(1, "Mail", &ids[5], "Olek Kowal", "Are we still on for tomorrow? I can bring the prints.", 240),
+        note(2, "Calendar", &ids[1], "Design review", "Starts in 15 minutes in the small room", 3000),
     ];
     st.code = Some(Code { digits: "482913".into(), from: "Messages".into(), copied: false, until: Instant::now() + Duration::from_secs(60) });
     for (t, k) in [
@@ -662,8 +725,48 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
             st.screen.add(day.add(-d), a, 900 * (5 - i as i64) + d * 700);
         }
     }
-    st.recent = vec![("notepad.exe".into(), r"C:\Windows\notepad.exe".into()), ("win.ini".into(), r"C:\Windows\win.ini".into())];
+    #[cfg(windows)]
+    let recent = vec![("notepad.exe".into(), r"C:\Windows\notepad.exe".into()), ("win.ini".into(), r"C:\Windows\win.ini".into())];
+    #[cfg(target_os = "linux")]
+    let recent = vec![("Trip notes.md".into(), "/home/ada/Documents/Trip notes.md".into()), ("Packing list.txt".into(), "/home/ada/Documents/Packing list.txt".into())];
+    st.recent = recent;
     st.wallpapers = os::wallpaper::choices(12);
     st.towns = vec![];
     st
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    #[test]
+    fn list_hit_regions_follow_scroll_and_stay_inside_viewport() {
+        let mut st = demo(true, None, None);
+        for i in 0..24 {
+            st.apps.push(os::apps::App { id: format!("extra-{i}"), name: format!("Example {i}"), ..Default::default() });
+        }
+        let gfx = Gfx::new().unwrap();
+        let ctx = Ctx { apps: 10, monitor: 1, w: 1280., h: 720. };
+        let (w, h) = views::size(&st, &gfx.shared, ctx, &What::Start);
+        let at = |scroll| {
+            let mut out = Out::default();
+            gfx.offscreen(w.ceil() as u32, h.ceil() as u32, 1., |p| {
+                out = view_scroll(p, &st, ctx, &What::Start, rect(0., 0., w, h), scroll);
+            })
+            .unwrap();
+            let r = out.body.unwrap().0;
+            out.spots
+                .into_iter()
+                .filter_map(|s| {
+                    if let Act::Launch(id) = s.act {
+                        assert!(s.r.y >= r.y && s.r.bottom() <= r.bottom());
+                        Some(id)
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(!at(0.).contains(&"extra-23".to_string()));
+        assert!(at(5000.).contains(&"extra-23".to_string()));
+    }
 }

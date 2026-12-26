@@ -11,14 +11,7 @@ use windows::Win32::System::LibraryLoader::*;
 use windows::Win32::System::Power::*;
 use windows::Win32::System::IO::DeviceIoControl;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Battery {
-    pub percent: u8,
-    pub charging: bool,
-    pub plugged: bool,
-    pub saver: bool,
-    pub minutes: Option<u32>,
-}
+pub use crate::records::power::*;
 pub fn battery() -> Option<Battery> {
     let mut s = SYSTEM_POWER_STATUS::default();
     unsafe { GetSystemPowerStatus(&mut s).ok()? };
@@ -32,12 +25,6 @@ pub fn battery() -> Option<Battery> {
     })
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mode {
-    Efficiency,
-    Balanced,
-    Performance,
-}
 const EFFICIENCY: GUID = GUID::from_u128(0x961cc777_2547_4f9d_8174_7d86181b8a7a);
 const BETTER: GUID = GUID::from_u128(0x3af9b8d9_7c97_431d_ad78_34a8bfea439f);
 const BEST: GUID = GUID::from_u128(0xded574b5_45a0_4f42_8737_46345c09c238);
@@ -70,12 +57,6 @@ pub fn set_mode(m: Mode) -> bool {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Plan {
-    pub id: u128,
-    pub name: String,
-    pub active: bool,
-}
 pub fn plans() -> Vec<Plan> {
     unsafe {
         let mut p = std::ptr::null_mut();
@@ -104,12 +85,6 @@ pub fn set_plan(id: u128) -> bool {
     unsafe { PowerSetActiveScheme(None, Some(&GUID::from_u128(id))).is_ok() }
 }
 
-/// One screen whose brightness can be changed, 0–1.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Screen {
-    pub monitor: isize,
-    pub level: f32,
-}
 #[derive(Clone, Copy, Debug)]
 pub enum Cmd {
     Refresh,

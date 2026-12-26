@@ -12,29 +12,7 @@ use windows::Win32::Media::Audio::Endpoints::*;
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::*;
 
-#[derive(Clone, Debug, PartialEq, Default)]
-pub struct Device {
-    pub id: String,
-    pub name: String,
-    pub headphones: bool,
-}
-#[derive(Clone, Debug, PartialEq)]
-pub struct Session {
-    /// Program path, or empty for system sounds.
-    pub exe: String,
-    pub volume: f32,
-    pub muted: bool,
-    pub playing: bool,
-}
-#[derive(Clone, Debug, PartialEq, Default)]
-pub struct Sound {
-    pub volume: f32,
-    pub muted: bool,
-    /// Id of the output in use; empty when there is none.
-    pub device: String,
-    pub devices: Vec<Device>,
-    pub sessions: Vec<Session>,
-}
+pub use crate::records::audio::*;
 #[derive(Clone, Debug)]
 pub enum Cmd {
     Refresh,
@@ -256,7 +234,6 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
     });
     tx
 }
-pub const BANDS: usize = 5;
 static LISTENING: AtomicU32 = AtomicU32::new(0);
 
 /// Listen to what is being played and report how loud each band is, about 30 times a second.

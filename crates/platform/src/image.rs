@@ -6,71 +6,7 @@ use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-/// Premultiplied BGRA.
-#[derive(Clone, PartialEq)]
-pub struct Pixels {
-    pub w: u32,
-    pub h: u32,
-    pub bgra: Vec<u8>,
-}
-impl std::fmt::Debug for Pixels {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}x{}", self.w, self.h)
-    }
-}
-
-impl Pixels {
-    pub fn rgba(&self) -> Vec<u8> {
-        self.bgra.as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0], p[3]]).collect()
-    }
-    /// Shrink by averaging; used for colour extraction and blurring.
-    pub fn shrink(&self, w: u32, h: u32) -> Pixels {
-        let (w, h) = (w.clamp(1, self.w.max(1)), h.clamp(1, self.h.max(1)));
-        let mut out = Vec::with_capacity((w * h * 4) as usize);
-        for y in 0..h {
-            let (y0, y1) = (y * self.h / h, ((y + 1) * self.h / h).max(y * self.h / h + 1));
-            for x in 0..w {
-                let (x0, x1) = (x * self.w / w, ((x + 1) * self.w / w).max(x * self.w / w + 1));
-                let mut s = [0u32; 4];
-                for yy in y0..y1 {
-                    for p in self.bgra[((yy * self.w + x0) * 4) as usize..((yy * self.w + x1) * 4) as usize].as_chunks::<4>().0 {
-                        for i in 0..4 {
-                            s[i] += p[i] as u32;
-                        }
-                    }
-                }
-                let n = (y1 - y0) * (x1 - x0);
-                out.extend(s.map(|v| (v / n) as u8));
-            }
-        }
-        Pixels { w, h, bgra: out }
-    }
-    /// Three box passes: close to a Gaussian and fast.
-    pub fn blur(&mut self, radius: usize) {
-        let (w, h) = (self.w as usize, self.h as usize);
-        if w == 0 || h == 0 || radius == 0 {
-            return;
-        }
-        let mut tmp = vec![0u8; self.bgra.len()];
-        let pass = |src: &[u8], dst: &mut [u8], n: usize, lines: usize, step: usize, line: usize| {
-            for l in 0..lines {
-                let at = |i: isize| l * line + (i.clamp(0, n as isize - 1) as usize) * step;
-                for c in 0..4 {
-                    let r = radius as isize;
-                    let mut sum: u32 = (-r..=r).map(|i| src[at(i) + c] as u32).sum();
-                    for i in 0..n as isize {
-                        dst[at(i) + c] = (sum / (2 * r as u32 + 1)) as u8;
-                        sum = sum + src[at(i + r + 1) + c] as u32 - src[at(i - r) + c] as u32;
-                    }
-                }
-            }
-        };
-        for _ in 0..3 {
-            pass(&self.bgra, &mut tmp, w, h, 4, w * 4);
-            pass(&tmp, &mut self.bgra, h, w, w * 4, 4);
-        }
-    }
-}
+pub use crate::records::image::*;
 
 pub(crate) fn wic() -> Result<IWICImagingFactory> {
     unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }

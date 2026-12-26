@@ -17,17 +17,7 @@ use windows::Win32::System::Threading::{CreateEventW, WaitForMultipleObjects, IN
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
 
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct App {
-    /// The name Windows knows it by, valid under `shell:AppsFolder`; a `steam:` link for games.
-    pub id: String,
-    pub name: String,
-    /// The program behind the shortcut, if there is one.
-    pub target: String,
-    /// The folder of a package or a game.
-    pub place: String,
-    pub remove: Remove,
-}
+pub use crate::records::apps::*;
 
 fn prop(i: &IShellItem2, k: &PROPERTYKEY) -> String {
     unsafe { i.GetString(k).map(take).unwrap_or_default() }
