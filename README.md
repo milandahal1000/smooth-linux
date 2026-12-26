@@ -201,3 +201,4 @@ MIT or Apache 2.0. Weather data by [Open-Meteo](https://open-meteo.com), CC BY 4
 
 Smooth is an independent project, not affiliated with or endorsed by Microsoft. Windows is a trademark of Microsoft.
 # smooth-linux
+# smooth-linux
