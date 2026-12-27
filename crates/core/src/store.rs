@@ -49,7 +49,13 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
     }
     let tmp = path.with_extension("tmp");
-    let mut f = std::fs::File::create(&tmp)?;
+    let mut options = std::fs::File::options();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut f = options.create(true).truncate(true).write(true).open(&tmp)?;
     f.write_all(bytes)?;
     // Or a power cut could leave the new name with nothing behind it.
     f.sync_all()?;

@@ -371,7 +371,6 @@ pub struct State {
     pub track: Option<os::media::Track>,
     pub players: Vec<os::media::Player>,
     pub cover: Option<(Arc<Pixels>, Rc<Bitmap>, Option<Color>)>,
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
     pub levels: [f32; os::audio::BANDS],
     pub sound: os::audio::Sound,
     pub mixer: bool,

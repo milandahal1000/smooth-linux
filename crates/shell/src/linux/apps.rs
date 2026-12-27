@@ -131,6 +131,20 @@ impl Shell {
             "BackSpace" => t.delete(left),
             "Delete" => t.delete(right),
             "a" if ctrl => t.select_all(),
+            "c" | "x" if ctrl => {
+                let text = t.selected();
+                if text.is_empty() {
+                    return true;
+                }
+                if key == "x" {
+                    t.insert("");
+                }
+                self.send(json!({"type":"clipboard","text":text}));
+                if key == "c" {
+                    return true;
+                }
+            }
+            "Paste" => t.insert(string(&v["text"])),
             "Tab" | "ISO_Left_Tab" => return false,
             _ if !ctrl && (switcher || v["alt"] != true) => {
                 let text = string(&v["text"]);
@@ -141,7 +155,7 @@ impl Shell {
             }
             _ => return true,
         }
-        let q = t.text.clone();
+        let q = self.st.draft(f).to_owned();
         self.st.selected = 0;
         self.scroll = 0.;
         match f {
@@ -197,7 +211,11 @@ impl Shell {
                 }
             }
             Act::Windows(id) => self.open(Some(What::Windows(id))),
-            Act::Launch(id) | Act::NewWindow(id) => {
+            Act::NewWindow(id) => {
+                self.open(None);
+                report(os::apps::new_window(&id));
+            }
+            Act::Launch(id) => {
                 self.open(None);
                 report(os::apps::launch(&id));
             }

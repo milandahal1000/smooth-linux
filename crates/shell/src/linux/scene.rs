@@ -18,6 +18,10 @@ pub struct Monitor {
     pub h: f32,
     pub scale: f32,
     pub primary: bool,
+    // Work area used in preview mode beside existing desktop panels.
+    pub top: f32,
+    pub bottom: f32,
+    pub conflict: bool,
 }
 
 pub struct Target {
@@ -39,28 +43,42 @@ impl Shell {
         }
         let mut layers = Vec::new();
         self.targets.clear();
+        self.panel_bounds = None;
         self.max_scroll = 0.;
         let factor = self.st.cfg.general.size.factor();
         let edge = self.st.cfg.bar.edge;
         let filter = std::env::var("SMOOTH_SCREEN").ok();
+        let mut displays: Vec<_> = (0..self.monitors.len())
+            .filter(|&index| self.st.cfg.bar.all_screens || index as isize == self.st.main)
+            .filter(|&index| filter.as_ref().is_none_or(|v| v.split(',').any(|i| i.trim().parse::<usize>() == Ok(index))))
+            .collect();
+        // Monitor numbers can change on hotplug. Keep a usable bar and
+        // route shortcuts to a visible screen even when the filter is stale.
+        if displays.is_empty() && !self.monitors.is_empty() {
+            displays.push(self.st.main as usize);
+        }
+        if !displays.contains(&(self.st.monitor as usize)) {
+            self.st.monitor = displays.first().copied().unwrap_or_default() as isize;
+        }
         let mut retained = std::collections::HashSet::new();
-        for (index, m) in self.monitors.iter().enumerate() {
+        for index in displays {
+            let m = &self.monitors[index];
             let n = index as isize;
-            if !self.st.cfg.bar.all_screens && n != self.st.main || filter.as_ref().is_some_and(|v| !v.split(',').any(|i| i.trim().parse::<usize>() == Ok(index))) {
-                continue;
-            }
-            let mut ctx = Ctx { monitor: n, w: m.w / factor, h: m.h / factor, apps: 0 };
+            let alongside = self.trial || m.conflict || !self.st.cfg.general.replace_taskbar;
+            let (top, bottom) = if alongside { (m.top.clamp(0., m.h / 3.), m.bottom.clamp(0., m.h / 3.)) } else { (0., 0.) };
+            let mut ctx = Ctx { monitor: n, w: m.w / factor, h: (m.h - top - bottom) / factor, apps: 0 };
             let panel = self.panel.as_ref().filter(|_| n == self.st.monitor);
             let size = panel.map(|w| views::size(&self.st, &self.gfx.shared, ctx, w));
             let grow = panel.and_then(owner).filter(|_| !self.st.cfg.bar.floating_panels).zip(size);
             let row = layout::islands(&self.st, &self.gfx.shared, &mut ctx, grow);
+            let grow = grow.filter(|(i, _)| row.iter().any(|(j, _)| i == j));
             let mut items = Vec::new();
             for &(island, r) in &row {
                 let w = if grow.is_some_and(|(i, _)| i == island) { panel.unwrap().clone() } else { What::Island(island) };
                 items.push((format!("{index}-{island:?}"), w, r));
             }
             if let (Some(w), Some(size), None) = (panel, size, grow) {
-                let from = owner(w).and_then(|i| row.iter().find(|(j, _)| *j == i).map(|(_, r)| *r)).unwrap_or_else(|| rect((self.at.0 - m.x) / factor, (self.at.1 - m.y) / factor, 0., 0.));
+                let from = owner(w).and_then(|i| row.iter().find(|(j, _)| *j == i).map(|(_, r)| *r)).unwrap_or_else(|| rect((self.at.0 - m.x) / factor, (self.at.1 - m.y - top) / factor, 0., 0.));
                 let r = match w {
                     What::Settings(_) | What::Switcher | What::Welcome(_) => layout::middle(ctx, size),
                     What::Menu(_) => layout::at(&self.st, ctx, from.x, from.y, size),
@@ -78,10 +96,21 @@ impl Shell {
                 let area = rect(0., 0., r.w, r.h);
                 let scale = m.scale.clamp(1., 4.) * factor;
                 let (width, height) = ((r.w * scale).ceil() as u32, (r.h * scale).ceil() as u32);
-                let abs = r.scale(factor).offset(m.x, m.y);
+                let abs = r.scale(factor).offset(m.x, m.y + top);
+                if !bar {
+                    self.panel_bounds = Some(abs);
+                }
                 let global = |a: Rect| a.scale(factor).offset(abs.x, abs.y);
                 let mut out = Default::default();
                 let pixels = self.gfx.offscreen(width, height, scale, |p| {
+                    if self.st.cfg.look.glass == Glass::Wallpaper && self.st.look.transparency {
+                        if let Some(bg) = &self.backdrop {
+                            let monitor = rect(m.x - abs.x, m.y - abs.y, m.w, m.h).scale(1. / factor);
+                            p.wallpaper(bg, monitor, area, radius);
+                        } else {
+                            p.fill(area, radius, self.st.pal.solid);
+                        }
+                    }
                     p.glass(area, radius, &self.st.pal, false);
                     out = crate::render::layers_of_view(p, &self.st, ctx, &w, area, if bar { 0. } else { self.scroll }, bar);
                     for (j, s) in out.spots.iter().enumerate() {
@@ -110,7 +139,11 @@ impl Shell {
                     spot.r = global(a);
                     self.targets.push(Target { spot, monitor: n, island });
                 }
-                layers.push(json!({"id":id,"monitor":index,"bar":bar,"path":path,"x":abs.x,"y":abs.y,"w":abs.w,"h":abs.h,"radius":radius*factor,"label":views::title(&self.st,&w),"spots":spots,"blur":self.st.cfg.look.glass==Glass::Live && self.st.look.transparency}));
+                let wave = out.wave.map(|(a, col)| {
+                    json!({"x":a.x*factor,"y":a.y*factor,"h":a.h*factor,"w":a.w*factor,
+                    "color":format!("#{:02x}{:02x}{:02x}",(col.r*255.)as u8,(col.g*255.)as u8,(col.b*255.)as u8)})
+                });
+                layers.push(json!({"id":id,"wave":wave,"monitor":index,"bar":bar,"path":path,"x":abs.x,"y":abs.y,"w":abs.w,"h":abs.h,"radius":radius*factor,"label":views::title(&self.st,&w),"spots":spots,"blur":self.st.cfg.look.glass==Glass::Live && self.st.look.transparency}));
                 for sprite in out.sprites.iter().filter(|s| bar && s.magnify) {
                     let a = sprite.r;
                     let res = scale * 1.5;
@@ -162,13 +195,25 @@ impl Shell {
         if active && cfg.general.alt_tab {
             shortcuts.push("switcher");
         }
-        if active && cfg.general.clips_key {
+        if active && cfg.general.clips_key && cfg.feeds.clipboard {
             shortcuts.push("clips");
         }
         let reserve = if cfg.bar.reserve_space && cfg.bar.hide == Hide::Never { (layout::STRIP * factor).ceil() } else { 0. };
-        Ok(json!({"type":"scene","layers":layers,"keyboard":self.panel.is_some()&&!self.testing,
-    "clipboard":!self.testing&&cfg.feeds.clipboard,"notifications":!self.testing&&(cfg.home.notifications||cfg.alerts.in_pill||cfg.alerts.codes),"replace":active&&cfg.general.replace_taskbar,"shortcuts":shortcuts,"reserve":reserve,"games":cfg.games.step_aside,"edge":if edge==Edge::Bottom{"bottom"}else{"top"},
-    "hide":match cfg.bar.hide{Hide::Never=>"never",Hide::Covered=>"covered",Hide::Always=>"always"},
-    "duration":motion.content_in().as_millis(),"animations":self.st.look.animations,"magnify":cfg.bar.magnify}))
+        Ok(json!({
+            "type": "scene",
+            "layers": layers,
+            "keyboard": self.panel_bounds.is_some() && !self.hover_preview && !self.testing,
+            "clipboard": !self.testing && cfg.feeds.clipboard,
+            "notifications": !self.testing && (cfg.home.notifications || cfg.alerts.in_pill || cfg.alerts.codes),
+            "replace": active && cfg.general.replace_taskbar,
+            "shortcuts": shortcuts,
+            "reserve": reserve,
+            "games": cfg.games.step_aside,
+            "edge": if edge == Edge::Bottom { "bottom" } else { "top" },
+            "hide": match cfg.bar.hide { Hide::Never => "never", Hide::Covered => "covered", Hide::Always => "always" },
+            "duration": motion.content_in().as_millis(),
+            "animations": self.st.look.animations,
+            "magnify": cfg.bar.magnify,
+        }))
     }
 }

@@ -89,9 +89,15 @@ export default class Smooth extends Extension {
                 this._queue = [];
                 this._writing = false;
                 this._listen(Main.extensionManager, 'extension-state-changed', (_, ext) => {
-                    if (ext.uuid === 'dash-to-panel@jderose9.github.com')
+                    if (ext.uuid === 'dash-to-panel@jderose9.github.com') {
                         this._apply();
+                        this._hello();
+                    }
                 });
+                const prefs = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+                const background = new Gio.Settings({schema_id: 'org.gnome.desktop.background'});
+                for (const settings of [prefs, background])
+                    this._listen(settings, 'changed', () => this._send({type: 'look'}));
                 this._listen(layout(), 'monitors-changed', () => this._hello());
                 this._listen(global.display, 'in-fullscreen-changed', () => this._hello());
                 for (const name of ['notify::focus-window', 'window-created', 'restacked'])
@@ -216,6 +222,15 @@ export default class Smooth extends Extension {
         case 'scene':
             this._scene(msg);
             break;
+        case 'levels':
+            for (const {bands, actor} of this._layers.values()) {
+                if (actor.visible)
+                    bands.forEach((band, i) => band.ease({
+                        scale_y: 0.16 + msg.values[i] * 0.84,
+                        duration: 100, mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+                    }));
+            }
+            break;
         case 'window':
             this._window(msg);
             break;
@@ -245,10 +260,15 @@ export default class Smooth extends Extension {
     _hello() {
         this._retried = false;
         this._geometry = '';
-        const monitors = layout().monitors.map(m => ({
-            x: m.x, y: m.y, w: m.width, h: m.height, scale: m.geometry_scale,
-            primary: m.index === layout().primaryIndex, fullscreen: m.inFullscreen,
-        }));
+        const conflict = !!Main.extensionManager.lookup('dash-to-panel@jderose9.github.com')?.enabled;
+        const monitors = layout().monitors.map(m => {
+            const work = layout().getWorkAreaForMonitor(m.index);
+            return {
+                x: m.x, y: m.y, w: m.width, h: m.height, scale: m.geometry_scale,
+                primary: m.index === layout().primaryIndex, fullscreen: m.inFullscreen,
+                conflict, top: work.y - m.y, bottom: m.y + m.height - work.y - work.height,
+            };
+        });
         const animations = St.Settings.get().enable_animations;
         this._send({type: 'hello', version: 1, monitors, windows: this._windows(), animations});
     }
@@ -351,16 +371,38 @@ export default class Smooth extends Extension {
                 record = null;
             }
             if (!record) {
-                const actor = new St.Widget({name: 'smooth-layer', clip_to_allocation: true});
+                const actor = new St.Widget({name: 'smooth-layer', clip_to_allocation: !!layer.window});
                 actor.set_pivot_point(0.5, 0.5);
                 layout().addChrome(actor, {affectsStruts: false, trackFullscreen: false});
-                record = {actor, layer, valid: false};
+                // St paints the CSS shadow over the widget's own content.
+                // Keep our pixels above it, and clip only the inner surface.
+                const surface = new Clutter.Actor({clip_to_allocation: true});
+                actor.add_child(surface);
+                record = {actor, surface, layer, valid: false};
                 this._layers.set(layer.id, record);
             }
             const {actor} = record;
-            if (record.spots !== JSON.stringify(layer.spots)) {
-                record.spots = JSON.stringify(layer.spots);
-                actor.destroy_all_children();
+            const controls = JSON.stringify([layer.spots, layer.wave]);
+            if (record.spots !== controls) {
+                record.spots = controls;
+                for (const child of actor.get_children()) {
+                    if (child !== record.surface)
+                        child.destroy();
+                }
+                record.bands = [];
+                if (layer.wave) {
+                    const wave = layer.wave;
+                    const step = wave.w / 5;
+                    for (let i = 0; i < 5; i++) {
+                        const band = new St.Widget({x: wave.x + step * i, y: wave.y,
+                            width: step * 0.66, height: wave.h, reactive: false,
+                            style: 'border-radius: 3px; background-color: ' + wave.color + ';'});
+                        band.set_pivot_point(0.5, 0.5);
+                        band.scale_y = [0.45, 0.8, 1.0, 0.6, 0.3][i];
+                        actor.add_child(band);
+                        record.bands.push(band);
+                    }
+                }
                 for (const spot of layer.spots ?? []) {
                     if (!spot.label || spot.y + spot.h <= 0 || spot.y >= layer.h)
                         continue;
@@ -380,18 +422,20 @@ export default class Smooth extends Extension {
             actor.reactive = layer.reactive !== false;
             actor.accessible_name = layer.label ?? '';
             actor.set_size(layer.w, layer.h);
+            record.surface.set_size(layer.w, layer.h);
             if (record.valid && (actor.x !== layer.x || actor.y !== layer.y))
                 actor.ease({x: layer.x, y: layer.y, duration: scene.animations === false ? 0 : scene.duration ?? 160, mode: Clutter.AnimationMode.EASE_OUT_CUBIC});
             else
                 actor.set_position(layer.x, layer.y);
             layout().uiGroup.set_child_below_sibling(actor, global.top_window_group);
             if (layer.blur !== record.blur) {
-                actor.remove_effect_by_name('backdrop');
+                record.surface.remove_effect_by_name('backdrop');
                 if (layer.blur)
-                    actor.add_effect_with_name('backdrop', new Shell.BlurEffect({mode: Shell.BlurMode.BACKGROUND, radius: 24, brightness: 1}));
+                    record.surface.add_effect_with_name('backdrop', new Shell.BlurEffect({mode: Shell.BlurMode.BACKGROUND, radius: 24, brightness: 1}));
                 record.blur = layer.blur;
             }
-            actor.style = `border-radius: ${layer.radius ?? 0}px;`;
+            const shadow = layer.sprite || layer.window ? '' : 'box-shadow: 0 3px 12px rgba(0,0,0,0.24);';
+            actor.style = `border-radius: ${layer.radius ?? 0}px; ${shadow}`;
             if (layer.window) {
                 const source = this._find(layer.window)?.get_compositor_private();
                 if (!record.clone && source) {
@@ -445,7 +489,7 @@ export default class Smooth extends Extension {
                         content.set_bytes(global.stage.context.get_backend().get_cogl_context(),
                             image.read_pixel_bytes(), format, image.width, image.height, image.rowstride);
                         record.path = layer.path;
-                        record.actor.content = content;
+                        record.surface.content = content;
                         if (!record.valid) {
                             record.valid = true;
                             this._visibility();
@@ -537,6 +581,11 @@ export default class Smooth extends Extension {
             const allowed = !layout().monitors[index]?.inFullscreen || scene.keyboard;
             actor.visible = valid && !Main.overview.visible && allowed && (!layer.bar || !hide.has(index));
         }
+        const wave = [...this._layers.values()].some(({actor, layer}) => actor.visible && !!layer.wave);
+        if (wave !== this._waveVisible) {
+            this._waveVisible = wave;
+            this._send({type: 'wave', visible: wave});
+        }
     }
 
     _clearGeometry() {
@@ -590,6 +639,15 @@ export default class Smooth extends Extension {
             }
             if (!this._grab || global.stage.get_grab_actor() !== global.stage)
                 return Clutter.EVENT_PROPAGATE;
+            if (type === t.KEY_PRESS && symbol === Clutter.KEY_v && modifiers(e.get_state()).ctrl) {
+                const token = this._cancel;
+                const grab = this._grab;
+                St.Clipboard.get_default().get_text(St.ClipboardType.CLIPBOARD, (_, text) => {
+                    if (grab === this._grab && !token.is_cancelled() && userMode() && text)
+                        this._send({type: 'key', key: 'Paste', text: text.slice(0, 4000), pressed: true});
+                });
+                return Clutter.EVENT_STOP;
+            }
             const key = Clutter.keyval_name(symbol);
             const unicode = e.get_key_unicode();
             let text = typeof unicode === 'string' ? unicode : unicode > 31 ? String.fromCodePoint(unicode) : '';
@@ -917,6 +975,7 @@ export default class Smooth extends Extension {
     }
 
     _restore() {
+        this._waveVisible = false;
         this._picker?._grabHelper.ungrab();
         this._current = null;
         this._ready = this._pressed = this._hover = false;

@@ -7,6 +7,7 @@ mod feeds;
 mod home;
 mod install;
 mod media;
+mod meter;
 mod scene;
 mod system;
 pub(crate) mod tray;
@@ -16,7 +17,7 @@ use serde_json::{json, Value};
 use smooth_compose::{Bitmap, Gfx};
 use smooth_core::{
     color::{rgb, Color, Palette},
-    config::{Config, Lang, Theme},
+    config::{Config, Island, Lang, Theme},
     rect, Rect,
 };
 use smooth_platform::{self as os, util};
@@ -74,6 +75,8 @@ struct Shell {
     markup: Option<clips::Markup>,
     feeds: feeds::Feeds,
     gfx: Rc<Gfx>,
+    backdrop: Option<Rc<Bitmap>>,
+    wall_generation: u64,
     dir: PathBuf,
     trial: bool,
     testing: bool,
@@ -84,6 +87,8 @@ struct Shell {
     frames: HashSet<PathBuf>,
     retired: HashSet<PathBuf>,
     panel: Option<What>,
+    panel_bounds: Option<Rect>,
+    hover_preview: bool,
     scroll: f32,
     max_scroll: f32,
     at: (f32, f32),
@@ -123,6 +128,8 @@ impl Shell {
             markup: None,
             feeds: Default::default(),
             gfx,
+            backdrop: None,
+            wall_generation: 0,
             dir,
             trial,
             testing: std::env::var_os("SMOOTH_TEST").is_some(),
@@ -133,6 +140,8 @@ impl Shell {
             frames: HashSet::new(),
             retired: HashSet::new(),
             panel: None,
+            panel_bounds: None,
+            hover_preview: false,
             scroll: 0.,
             max_scroll: 0.,
             at: (0., 0.),
@@ -145,7 +154,12 @@ impl Shell {
         app.appearance();
         app.load_home();
         app.load_stash();
-        app.st.apps = os::apps::list();
+        if !app.testing {
+            let tx = app.tx.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(Event::Catalog(os::apps::list(), os::apps::taskbar_pins(), vec![]));
+            });
+        }
         app.st.taskbar_pins = os::apps::taskbar_pins();
         app.arrange();
         if !app.testing {
@@ -189,13 +203,14 @@ impl Shell {
         let (sample, requests) = mpsc::sync_channel(1);
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            while requests.recv().is_ok() {
-                if tx.send(Event::System(Box::new(system::poll()))).is_err() {
+            while let Ok(detail) = requests.recv() {
+                if tx.send(Event::System(Box::new(system::poll(detail)))).is_err() {
                     break;
                 }
             }
         });
         let mut sample_at = next;
+        let mut process_panel = false;
         let (players, listen) = mpsc::sync_channel(1);
         let tx = self.tx.clone();
         std::thread::spawn(move || {
@@ -205,19 +220,43 @@ impl Shell {
                 }
             }
         });
+        // Decode outside the event loop. Reserve the requested keys in
+        // the cache so a repaint won't enqueue the same icon twice.
+        let (pictures, loads) = mpsc::channel::<Vec<String>>();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            while let Ok(keys) = loads.recv() {
+                for chunk in keys.chunks(8) {
+                    let decoded: Vec<_> = chunk.iter().filter_map(|k| crate::icons::load(k).map(|p| (k.clone(), p))).collect();
+                    if !decoded.is_empty() && tx.send(Event::Pictures(decoded)).is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+        let mut meter = meter::Meter::new(self.tx.clone());
+        let enable_wave = !self.testing && std::env::var("SMOOTH_WAVE").as_deref() == Ok("1");
+        let mut wave_visible = false;
         while !self.quit {
             let wake = self.hover.as_ref().map_or(next, |(t, _)| next.min(*t));
             let first = rx.recv_timeout(wake.saturating_duration_since(Instant::now())).ok();
             for event in first.into_iter().chain(rx.try_iter().take(64)) {
                 match event {
                     Event::Connected(id, s) => {
+                        wave_visible = false;
                         self.peer = Some((id, s));
                         self.open(None);
                         ping = Instant::now();
                     }
                     Event::Closed(id) if self.current(id) => {
+                        wave_visible = false;
                         self.peer = None;
                         self.open(None);
+                    }
+                    Event::Message(id, v) if self.current(id) && v["type"] == "wave" => wave_visible = v["visible"] == true,
+                    Event::Levels(values) if wave_visible && self.peer.is_some() => {
+                        self.st.levels = values;
+                        self.send(json!({"type":"levels","values":self.st.levels}));
                     }
                     Event::Message(id, v) if self.current(id) => changed |= self.event(&v),
                     Event::Files(q, hits) if self.st.draft(Field::Search) == q => {
@@ -230,9 +269,39 @@ impl Shell {
                     Event::Tray(u) => changed |= u.apply(&mut self.st),
                     Event::System(snapshot) => {
                         let volume = self.st.volume_until;
+                        let device = self.st.sound.device.clone();
                         changed |= snapshot.apply(&mut self.st);
+                        if device != self.st.sound.device {
+                            meter.set_active(false);
+                        }
                         if !self.st.cfg.general.media_keys {
                             self.st.volume_until = volume;
+                        }
+                    }
+                    Event::Wallpaper(generation, p) if generation == self.wall_generation => {
+                        self.set_background(p);
+                        changed = true;
+                    }
+                    Event::Pictures(loaded) => {
+                        let mut cache = self.st.icons.borrow_mut();
+                        for (key, p) in loaded {
+                            // Removed clipboard items must stay removed even
+                            // if a thumbnail was still decoding.
+                            if let Some(slot @ None) = cache.get_mut(&key) {
+                                *slot = Some(Bitmap::new(p.w, p.h, p.bgra));
+                                changed = true;
+                            }
+                        }
+                    }
+                    Event::Catalog(list, pins, recent) => {
+                        changed |= self.st.apps != list || self.st.taskbar_pins != pins;
+                        self.st.apps = list;
+                        self.st.taskbar_pins = pins;
+                        self.st.recent = recent;
+                        self.arrange();
+                        if self.panel == Some(What::Start) {
+                            self.st.results = crate::search::refresh(&self.st, self.st.draft(Field::Search), &self.st.results);
+                            changed = true;
                         }
                     }
                     Event::Icon(id, file) => {
@@ -256,6 +325,7 @@ impl Shell {
             if self.hover.as_ref().is_some_and(|(t, _)| *t <= Instant::now()) {
                 if let Some((_, id)) = self.hover.take() {
                     self.open(id.map(What::Windows));
+                    self.hover_preview = self.panel.is_some();
                     changed = true;
                 }
             }
@@ -263,6 +333,12 @@ impl Shell {
                 self.send(json!({"type":"ping"}));
                 ping = Instant::now() + Duration::from_secs(5);
             }
+            let detail = matches!(self.panel, Some(What::Widget(Island::Cpu | Island::Memory)));
+            if detail && !process_panel {
+                sample_at = Instant::now();
+                next = sample_at;
+            }
+            process_panel = detail;
             if Instant::now() >= next {
                 let now = util::local_now();
                 changed |= self.st.now / 60 != now / 60;
@@ -273,7 +349,7 @@ impl Shell {
                     changed |= self.feeds.tick(&mut self.st);
                 }
                 if self.peer.is_some() && !self.testing && Instant::now() >= sample_at {
-                    let _ = sample.try_send(());
+                    let _ = sample.try_send(detail);
                     if self.st.cfg.home.media || self.st.track.is_some() {
                         let _ = players.try_send(());
                     }
@@ -285,17 +361,18 @@ impl Shell {
                 }
                 next = Instant::now() + Duration::from_secs(1);
             }
+            meter.set_active(enable_wave && wave_visible && self.peer.is_some() && self.st.look.animations && self.st.track.as_ref().is_some_and(|t| t.playing) && self.st.cfg.home.media);
             if changed && self.peer.is_some() && !self.quit {
-                let mut scene = self.scene()?;
-                let wanted: Vec<_> = self.st.wanted.borrow_mut().drain().collect();
-                if !wanted.is_empty() {
-                    for k in wanted {
-                        let b = crate::icons::load(&k).map(|p| Bitmap::new(p.w, p.h, p.bgra));
-                        self.st.icons.borrow_mut().insert(k, b);
-                    }
-                    scene = self.scene()?;
-                }
+                let scene = self.scene()?;
                 self.send(scene);
+                let wanted: Vec<_> = self.st.wanted.borrow_mut().drain().collect();
+                if !wanted.is_empty() && !self.testing {
+                    let mut cache = self.st.icons.borrow_mut();
+                    for key in &wanted {
+                        cache.entry(key.clone()).or_default();
+                    }
+                    let _ = pictures.send(wanted);
+                }
                 changed = false;
             }
         }
@@ -317,6 +394,10 @@ impl Shell {
                 self.monitors = monitors;
                 self.windows(&v["windows"]);
                 self.st.look.animations = v["animations"].as_bool().unwrap_or(true);
+            }
+            "look" => {
+                self.st.look = util::system_look();
+                self.background();
             }
             "clipboard" | "picked" => return self.clipboard(v),
             "notification" if !self.testing => self.notification(v),
@@ -356,8 +437,17 @@ impl Shell {
         }
         self.st.results.clear();
         self.hover = None;
+        self.hover_preview = false;
         self.markup = None;
         self.panel = w;
+        if self.panel == Some(What::Start) && !self.testing {
+            let tx = self.tx.clone();
+            self.st.recent.clear();
+            let recent = self.st.cfg.search.recent;
+            std::thread::spawn(move || {
+                let _ = tx.send(Event::Catalog(os::apps::list(), os::apps::taskbar_pins(), if recent { os::files::recent(6) } else { vec![] }));
+            });
+        }
         if self.panel == Some(What::Clips) {
             self.refresh_clips();
         }
@@ -388,6 +478,12 @@ impl Shell {
                 return old.is_some();
             }
             "move" => {
+                // Crossing the gap from the app icon arms a dismissal timer.
+                // Even the empty padding around the thumbnail cancels it.
+                if matches!(self.panel, Some(What::Windows(_))) && self.panel_bounds.is_some_and(|r| r.contains(x, y)) {
+                    self.hover = None;
+                    return hit != old;
+                }
                 if hit != old && self.panel == Some(What::Clips) {
                     if let Some(t) = hit.and_then(|i| self.targets.get(i)) {
                         if let Act::Paste(id) = t.spot.act {
@@ -398,7 +494,7 @@ impl Shell {
                     }
                 }
                 if hit != old && self.down.is_none() && matches!(self.panel, None | Some(What::Windows(_))) {
-                    self.hover = None;
+                    self.hover = matches!(self.panel, Some(What::Windows(_))).then(|| (Instant::now() + Duration::from_millis(450), None));
                     if let Some(t) = hit.and_then(|i| self.targets.get(i)) {
                         if let Act::App(id) = &t.spot.act {
                             self.at = (x, y);

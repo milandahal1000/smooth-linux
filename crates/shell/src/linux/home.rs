@@ -31,15 +31,35 @@ impl Shell {
         self.background();
     }
     pub(super) fn background(&mut self) {
-        if let Some(path) = os::wallpaper::current(self.st.pal.dark) {
-            if let Ok(p) = os::image::load(&path.to_string_lossy(), 384) {
-                if let Some(c) = smooth_core::color::accent(&p.rgba()) {
-                    self.st.accent = c;
-                }
-                self.st.wallpaper = Some(Bitmap::new(p.w, p.h, p.bgra));
-                self.appearance();
+        self.backdrop = None;
+        self.st.wallpaper = None;
+        self.st.accent = rgb(self.st.look.accent.unwrap_or(0x7aa2f7));
+        self.appearance();
+        self.wall_generation += 1;
+        if !self.testing {
+            if let Some(path) = os::wallpaper::current(self.st.pal.dark) {
+                let generation = self.wall_generation;
+                let tx = self.tx.clone();
+                std::thread::spawn(move || {
+                    if let Ok(p) = os::image::load(&path.to_string_lossy(), 384) {
+                        let _ = tx.send(Event::Wallpaper(generation, p));
+                    }
+                });
             }
         }
+    }
+
+    pub(super) fn set_background(&mut self, p: os::image::Pixels) {
+        if let Some(c) = smooth_core::color::accent(&p.rgba()) {
+            self.st.accent = c;
+        }
+        // Derive the soft backdrop from the decoded thumbnail. Reopening
+        // a full-resolution wallpaper here can block input for seconds.
+        let k = 44. / p.w.max(p.h) as f32;
+        let small = p.shrink((p.w as f32 * k).round() as u32, (p.h as f32 * k).round() as u32);
+        self.backdrop = Some(Bitmap::new(small.w, small.h, small.bgra));
+        self.st.wallpaper = Some(Bitmap::new(p.w, p.h, p.bgra));
+        self.appearance();
     }
     fn save_timer(&self) {
         if let Some(t) = &self.st.timer {

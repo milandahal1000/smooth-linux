@@ -323,6 +323,14 @@ impl<'a> Painter<'a> {
         self.stroke(r, radius, 1.0, pal.rim);
     }
 
+    /// Each island samples the same monitor-wide texture in screen coordinates.
+    pub fn wallpaper(&self, b: &Bitmap, monitor: Rect, area: Rect, radius: f32) {
+        let _ = self.dc.save();
+        self.rounded(area, radius);
+        self.dc.clip();
+        self.image(b, monitor, 0., 1.);
+        let _ = self.dc.restore();
+    }
     pub fn image(&self, b: &Bitmap, a: Rect, radius: f32, opacity: f32) {
         self.place(b, a, radius, opacity, true);
     }

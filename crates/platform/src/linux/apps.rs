@@ -84,6 +84,18 @@ fn uri(url: &str) -> Result<()> {
     gio::AppInfo::launch_default_for_uri(url, None::<&gio::AppLaunchContext>).map_err(Error::other)
 }
 
+/// Applications may offer a dedicated new-window action, e.g. when the
+/// normal launcher would raise an existing window instead.
+pub fn new_window(id: &str) -> Result<()> {
+    if let Some(app) = gio::DesktopAppInfo::new(id) {
+        if let Some(action) = app.list_actions().iter().find(|a| a.eq_ignore_ascii_case("new-window")) {
+            app.launch_action(action, None::<&gio::AppLaunchContext>);
+            return Ok(());
+        }
+    }
+    launch(id)
+}
+
 pub fn launch(id: &str) -> Result<()> {
     if let Some(n) = id.strip_prefix("steam:").and_then(|s| s.parse::<u32>().ok()) {
         return uri(&format!("steam://rungameid/{n}"));

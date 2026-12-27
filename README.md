@@ -1,3 +1,24 @@
+# Smooth for GNOME Wayland
+
+This branch ports [Smooth](https://github.com/fursonek/smooth) to **Fedora 45, GNOME Shell 51, Wayland and x86-64**. The Linux app uses Rust, Cairo and Pango. A bundled GNOME Shell extension connects the bar to windows, global shortcuts and the desktop. The Windows build remains in the same workspace.
+
+![Smooth's Linux renderer showing the floating bar with sample data](docs/images/linux-bar.png)
+
+The bar brings together the launcher, live window previews, Quick Settings and a pill that opens your music, timer, clipboard, tasks and calendar. [The Linux guide](docs/LINUX.md) explains how to install, preview beside Dash to Panel, switch panels and restore GNOME. It also covers [differences from Windows](docs/LINUX.md#linux-features-and-differences).
+
+To build with rootless Podman and render a sample Home panel without changing your desktop, run
+
+```sh
+linux/cargo build --release --locked
+target/release/smooth --render home /tmp/smooth-home.png
+```
+
+**Before previewing**, review the [privacy settings](docs/LINUX.md#privacy-and-storage). The interactive preview keeps GNOME's panel and shortcuts, but remembers clipboard items and receives notifications by default.
+
+## Original Windows 11 project
+
+The following screenshots, downloads and setup instructions describe the upstream Windows version.
+
 <p align="center"><img src="docs/images/banner.webp" width="100%" alt="The bar over three wallpapers: its glass takes their colours while the pill shows music, a message and the volume"></p>
 <h1 align="center">Smooth</h1>
 <p align="center">A shell for Windows 11: a floating bar of glass islands, and one pill that grows into whatever you need.</p>
@@ -200,5 +221,3 @@ The program is free software under the [GNU GPL, version 3](LICENSE). `motion`, 
 MIT or Apache 2.0. Weather data by [Open-Meteo](https://open-meteo.com), CC BY 4.0.
 
 Smooth is an independent project, not affiliated with or endorsed by Microsoft. Windows is a trademark of Microsoft.
-# smooth-linux
-# smooth-linux

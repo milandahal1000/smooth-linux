@@ -247,7 +247,10 @@ fn closer(ui: &mut Ui, i: &StashItem, a: Rect) {
     ui.card(a);
     let mut a = a.inset(12.0, 12.0);
     let mut row = a.cut_bottom(36.0);
-    let mut more = vec![(g::COPY, tr("Only copy"), Act::StashCopy(i.id))];
+    let mut more = vec![
+        #[cfg(windows)]
+        (g::COPY, tr("Only copy"), Act::StashCopy(i.id)),
+    ];
     match &i.kind {
         StashKind::Image(p) => more.extend([(g::EDIT, tr("Draw on it"), Act::Edit(p.clone())), (g::FOLDER, tr("Show in folder"), Act::Reveal(p.clone()))]),
         StashKind::Files(f) => more.extend(f.first().map(|f| (g::FOLDER, tr("Show in folder"), Act::Reveal(f.clone())))),
@@ -383,6 +386,6 @@ pub fn shot(ui: &mut Ui) {
     }
     foot.cut_left(8.0);
     foot.cut_right(4.0);
-    ui.text(tr("Drag it anywhere"), rect(foot.x, foot.y + 3.0, foot.w, 19.0), 13.0, 600, c.text);
+    ui.text(if cfg!(windows) { tr("Drag it anywhere") } else { tr("Screenshot") }, rect(foot.x, foot.y + 3.0, foot.w, 19.0), 13.0, 600, c.text);
     ui.text(&about(i), rect(foot.x, foot.y + 21.0, foot.w, 16.0), 11.5, 400, c.dim);
 }

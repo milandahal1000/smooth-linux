@@ -73,6 +73,10 @@ impl Drop for Server {
     }
 }
 pub enum Event {
+    Wallpaper(u64, smooth_platform::image::Pixels),
+    Pictures(Vec<(String, smooth_platform::image::Pixels)>),
+    Levels([f32; smooth_platform::audio::BANDS]),
+    Catalog(Vec<smooth_platform::apps::App>, Vec<String>, Vec<(String, String)>),
     Icon(String, String),
     Media(Box<super::media::Snapshot>),
     Tray(super::tray::Update),

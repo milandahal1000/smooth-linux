@@ -583,7 +583,7 @@ fn processes(now: &mut Sample, previous: Option<&Sample>, elapsed_ticks: u64) ->
     top.sort_by(|a, b| b.cpu.total_cmp(&a.cpu).then(b.memory.cmp(&a.memory)).then(a.exe.cmp(&b.exe)));
     top
 }
-fn statistics() -> (Stats, Vec<Process>) {
+fn statistics(include_processes: bool) -> (Stats, Vec<Process>) {
     static LAST: Mutex<Option<Sample>> = Mutex::new(None);
     let prev = LAST.lock().unwrap_or_else(|e| e.into_inner()).take();
     let (ticks, idle) = cpu(read("/proc/stat").lines().next().unwrap_or_default());
@@ -602,7 +602,9 @@ fn statistics() -> (Stats, Vec<Process>) {
         stats.up = network.1.saturating_sub(p.network.1) as f64 / dt;
     }
     stats.disks = disks(&mut now, prev.as_ref(), dt);
-    let top = processes(&mut now, prev.as_ref(), delta);
+    // Walking every PID is considerably more expensive than reading
+    // aggregate counters. Only the CPU and memory panels need these rows.
+    let top = if include_processes { processes(&mut now, prev.as_ref(), delta) } else { vec![] };
     *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(now);
     (stats, top)
 }
@@ -618,8 +620,8 @@ pub struct Snapshot {
     top: Vec<Process>,
 }
 
-pub fn poll() -> Snapshot {
-    let (stats, top) = statistics();
+pub fn poll(include_processes: bool) -> Snapshot {
+    let (stats, top) = statistics(include_processes);
     let (sound, mut in_use) = audio();
     in_use.camera = camera_users();
     let system = Bus::get(BusType::System);
@@ -632,8 +634,14 @@ pub fn poll() -> Snapshot {
 
 impl Snapshot {
     pub fn apply(self, st: &mut State) -> bool {
-        let changed =
-            st.sound != self.sound || st.in_use != self.in_use || st.net != self.net || st.mode != self.mode || st.battery != self.battery || st.screens != self.screens || st.stats != self.stats;
+        let changed = st.sound != self.sound
+            || st.in_use != self.in_use
+            || st.net != self.net
+            || st.mode != self.mode
+            || st.battery != self.battery
+            || st.screens != self.screens
+            || st.stats != self.stats
+            || st.top != self.top;
         if !st.sound.device.is_empty() && st.sound.device == self.sound.device && (st.sound.muted != self.sound.muted || st.sound.volume != self.sound.volume) {
             st.volume_until = Some(Instant::now() + Duration::from_secs(2));
         }

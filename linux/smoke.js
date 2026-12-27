@@ -19,11 +19,22 @@ export async function run() {
     Main.overview.hide();
     const ext = () => Main.extensionManager.lookup('smooth@smooth-linux.local')?.stateObj;
     const pill = () => ext()?._layers?.get('0-Pill');
-    await waitFor(() => pill()?.actor.visible && pill().actor.content, 'No pill');
-    const {x, y, w, h} = pill().layer;
-    for (const kind of ['down', 'up'])
-        ext()._send({type: 'pointer', kind, x: x + w / 2, y: y + h / 2, button: 1});
-    await waitFor(() => pill()?.layer.h > 100 && ext()._grab, 'Home did not open');
+    await waitFor(() => ext()?._ready && !Main.overview.visible && pill()?.actor.visible && pill().surface.content, 'No pill');
+    // Headless GNOME can post a screen lock warning in place of Home.
+    // Operate on the actual target, including when another toast arrives.
+    await waitFor(() => {
+        const layer = pill()?.layer;
+        if (!layer?.bar)
+            return layer?.h > 100 && ext()._grab;
+        const button = layer.spots.find(s => ['Home', 'Dismiss'].includes(s.label));
+        if (button) {
+            const x = layer.x + button.x + button.w / 2;
+            const y = layer.y + button.y + button.h / 2;
+            for (const kind of ['down', 'up'])
+                ext()._send({type: 'pointer', kind, x, y, button: 1});
+        }
+        return false;
+    }, 'Home did not open');
     ext()._send({type: 'key', key: 'Escape', pressed: true});
     await waitFor(() => pill()?.layer.h < 100 && !ext()._grab, 'Escape did not dismiss Home');
     const start = ext()._layers.get('0-Apps').layer;

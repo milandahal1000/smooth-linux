@@ -46,7 +46,8 @@ fn contents(path: &Path) -> io::Result<Option<Vec<u8>>> {
 
 fn replace(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
     let dir = path.parent().ok_or_else(|| io::Error::other("Missing install directory"))?;
-    fs::create_dir_all(dir)?;
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new().recursive(true).mode(if mode == 0o600 { 0o700 } else { 0o755 }).create(dir)?;
     let tmp = dir.join(format!(".smooth-{}", glib::uuid_string_random()));
     let mut f = fs::OpenOptions::new().create_new(true).write(true).mode(mode).open(&tmp)?;
     let result = f.write_all(bytes).and_then(|_| f.sync_all()).and_then(|_| fs::rename(&tmp, path));

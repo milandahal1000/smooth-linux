@@ -447,7 +447,7 @@ pub fn layers_of_view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect, 
             }
             draw_sprite(p, &st.pal, &s.draw, s.r);
         }
-        if let Some((r, c)) = out.wave {
+        if let Some((r, c)) = out.wave.filter(|_| !separate_icons) {
             for i in 0..5 {
                 let h = r.h * [0.45, 0.8, 1.0, 0.6, 0.3][i];
                 p.fill(rect(r.x + i as f32 * 5.6, r.cy() - h / 2.0, 3.4, h), 1.7, c);
@@ -674,6 +674,11 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     const GB: u64 = 1 << 30;
     let disk = |letter, label: &str, free, total, busy| os::stats::Disk { letter, label: label.into(), free: free * GB, total: total * GB, busy };
     st.stats = os::stats::Stats { cpu: 0.41, mem_used: 27 * GB, mem_total: 32 * GB, disks: vec![disk('C', "", 296, 953, 0.23), disk('D', "Games", 120, 1862, 0.04)], down: 1.4e6, up: 9.2e4 };
+    #[cfg(target_os = "linux")]
+    {
+        st.stats.disks[0].label = "/".into();
+        st.stats.disks[1].label = "/mnt/Games".into();
+    }
     st.cpu = (0..60).map(|i| 0.25 + 0.2 * (i as f32 * 0.35).sin().abs() + if i % 13 == 0 { 0.25 } else { 0.0 }).collect();
     st.traffic = (0..60).map(|i| (6e5 + 5e5 * (i as f32 * 0.3).sin(), 1e5 + 8e4 * (i as f32 * 0.5).cos())).collect();
     st.top = [("explorer", 0.12, 900), ("notepad", 0.06, 420), ("regedit", 0.02, 300), ("write", 0.01, 210), ("hh", 0.01, 120), ("splwow64", 0.0, 80)]

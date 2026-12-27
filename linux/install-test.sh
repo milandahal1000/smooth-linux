@@ -12,10 +12,12 @@ installed=$HOME/.local/bin/smooth
 cmp "$exe" "$installed"
 cmp linux/extension/extension.js "$XDG_DATA_HOME/gnome-shell/extensions/smooth@smooth-linux.local/extension.js"
 test -s "$XDG_DATA_HOME/applications/smooth-linux.desktop"
+test "$(stat -c %a "$XDG_DATA_HOME/smooth")" = 700
 echo '[]' > "$XDG_DATA_HOME/smooth/todos.json"
 "$installed" --install
 "$installed" --uninstall
-test ! -e "$installed" && test ! -e "$XDG_DATA_HOME/applications/smooth-linux.desktop"
+test ! -e "$installed"
+test ! -e "$XDG_DATA_HOME/applications/smooth-linux.desktop"
 test ! -d "$XDG_DATA_HOME/gnome-shell/extensions/smooth@smooth-linux.local"
 test -s "$XDG_DATA_HOME/smooth/todos.json"
 echo 'SMOOTH_OK install, reinstall, removal and user data preservation'
